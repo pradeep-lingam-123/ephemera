@@ -9,12 +9,17 @@
 
 /// Four-byte magic prefixing every envelope.
 pub const MAGIC: [u8; 4] = *b"EPHM";
-/// Protocol version this crate encodes and accepts.
-pub const VERSION: u8 = 0x01;
+/// Protocol version this crate encodes and accepts. Version 2 added the
+/// ML-KEM ciphertext to `PreKeyEnvelope` (PROTOCOL.md 6.2). Version 1
+/// envelopes are rejected outright, so no peer can be talked into the
+/// classical-only handshake (T-24).
+pub const VERSION: u8 = 0x02;
 /// Envelopes larger than this are rejected (PROTOCOL.md 6.4).
 pub const MAX_ENVELOPE: usize = 64 * 1024;
 /// Sentinel `opk_id` meaning no one-time prekey was available.
 pub const OPK_NONE: u32 = 0xFFFF_FFFF;
+/// Length of the ML-KEM-768 ciphertext carried in a `PreKeyEnvelope`.
+pub const PQ_CT_LEN: usize = 1088;
 
 const HEADER_LEN: usize = 8;
 const TYPE_PREKEY: u8 = 0x01;
@@ -73,6 +78,10 @@ pub struct PreKeyEnvelope {
     pub spk_id: u32,
     /// One-time prekey identifier, or [`OPK_NONE`].
     pub opk_id: u32,
+    /// ML-KEM prekey identifier.
+    pub pq_id: u32,
+    /// ML-KEM-768 ciphertext.
+    pub pq_ct: Box<[u8; PQ_CT_LEN]>,
     /// The wrapped ratchet message.
     pub inner: RatchetMessage,
 }
@@ -201,13 +210,15 @@ impl PreKeyEnvelope {
     /// Encode to bytes including the 8-byte envelope header.
     pub fn encode(&self) -> Vec<u8> {
         let inner = self.inner.encode();
-        let mut out = Vec::with_capacity(HEADER_LEN + 108 + inner.len());
+        let mut out = Vec::with_capacity(HEADER_LEN + 112 + PQ_CT_LEN + inner.len());
         write_header(&mut out, TYPE_PREKEY);
         out.extend_from_slice(&self.ik_sig_a);
         out.extend_from_slice(&self.ik_dh_a);
         out.extend_from_slice(&self.ek_a);
         out.extend_from_slice(&self.spk_id.to_be_bytes());
         out.extend_from_slice(&self.opk_id.to_be_bytes());
+        out.extend_from_slice(&self.pq_id.to_be_bytes());
+        out.extend_from_slice(&self.pq_ct[..]);
         out.extend_from_slice(&(inner.len() as u32).to_be_bytes());
         out.extend_from_slice(&inner);
         out
@@ -240,6 +251,9 @@ impl Envelope {
                 let ek_a = r.key()?;
                 let spk_id = r.u32()?;
                 let opk_id = r.u32()?;
+                let pq_id = r.u32()?;
+                let mut pq_ct = Box::new([0u8; PQ_CT_LEN]);
+                pq_ct.copy_from_slice(r.take(PQ_CT_LEN)?);
                 let inner_len = r.u32()? as usize;
                 let inner_bytes = r.take(inner_len)?;
                 let inner = match Envelope::decode(inner_bytes)? {
@@ -252,6 +266,8 @@ impl Envelope {
                     ek_a,
                     spk_id,
                     opk_id,
+                    pq_id,
+                    pq_ct,
                     inner,
                 })
             }

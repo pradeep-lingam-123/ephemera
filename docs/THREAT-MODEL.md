@@ -1,9 +1,9 @@
 # Threat model
 
 **Project:** `ephemera` (working name)
-**Document status:** Phase 1 complete
-**Version:** 0.3
-**Last reviewed:** 2026-09-07
+**Document status:** Phases 1 to 5 implemented
+**Version:** 0.4
+**Last reviewed:** 2026-12-05
 
 ---
 
@@ -55,7 +55,7 @@ These are assumed true. If any is false, the corresponding guarantees do not hol
 
 - **TA-1** The client device is uncompromised and the user is in physical control of it while unlocked.
 - **TA-2** The platform keystore (WebCrypto non-extractable keys; Android Keystore/StrongBox) protects keys at rest as documented by the platform.
-- **TA-3** The underlying primitives are sound: X25519, Ed25519, HKDF-SHA-256, XChaCha20-Poly1305, AES-GCM.
+- **TA-3** The underlying primitives are sound: X25519, Ed25519, HKDF-SHA-256, XChaCha20-Poly1305, ML-KEM-768, AES-GCM. AES-GCM is used only on the client: for local state encryption under a non-extractable WebCrypto key (TA-2) and for SFrame call media (T-15). For session establishment, soundness of *either* X25519 or ML-KEM-768 suffices (T-23).
 - **TA-4** The user can perform an out-of-band verification (safety number comparison) when they need certainty about a peer's identity key.
 - **TA-5** TLS to the relay is defence in depth only. All confidentiality guarantees hold with TLS entirely stripped.
 
@@ -72,6 +72,7 @@ These are assumed true. If any is false, the corresponding guarantees do not hol
 | ADV-5 | Malicious recipient | A legitimate conversation participant who abuses their access |
 | ADV-6 | Device thief | Physical possession of a locked device |
 | ADV-7 | Legal compulsion of the operator | Compels disclosure of all server-side state |
+| ADV-8 | Harvest-now-decrypt-later collector | ADV-1 or ADV-3 data retained until a cryptographically relevant quantum computer exists; then runs Shor's algorithm against every recorded public key |
 
 ADV-4 is the design driver. If the system is secure against a fully malicious operator, it is secure against ADV-3 and ADV-7 by construction — the operator has nothing useful to disclose.
 
@@ -116,6 +117,9 @@ Listing these is a security control in its own right: a guarantee the UI implies
 | T-2 | One-time prekey exhaustion forces fallback to signed-prekey-only X3DH, weakening initial-message forward secrecy | Client replenishes at a threshold; server rate-limits bundle fetches per requester; fallback is logged and surfaced to the client, never silent |
 | T-3 | Replay of an initial X3DH message to create a duplicate session | Server and client both deduplicate on the sender's ephemeral public key; recipient rejects a repeated one-time prekey ID |
 | T-4 | Signed prekey signature not verified, accepting an attacker's prekey | Ed25519 verification against the pinned identity key is mandatory before any DH; failure aborts session establishment |
+| T-23 | ADV-8 records session establishment and later recovers every X25519 private key with a quantum computer, decrypting all recorded traffic | Hybrid PQXDH: `SK` also depends on an ML-KEM-768 shared secret (PROTOCOL.md §4). Every later root key chains from `SK` |
+| T-24 | Downgrade: a malicious relay strips the PQ prekey from a bundle, or replays a v1 envelope, to force classical X3DH | Every bundle MUST carry a signed PQ prekey and clients abort otherwise; wire version 1 is rejected. There is no classical fallback |
+| T-25 | KEM key confusion or re-encapsulation: a PQ prekey presented as another kind or id, or under another identity | PQ prekey signature covers context string, kind and id; ML-KEM binds the encapsulation key into the shared secret (PROTOCOL.md §1) |
 
 ### Session and message handling
 
@@ -179,6 +183,8 @@ This feature attracts more overclaiming than any other, so it is specified exact
 | R-3 | Relay learns the recipient of every envelope (NG-4) | Sealed sender requires delivery tokens and a separate anti-abuse design | Phase 6 |
 | R-4 | Web client cannot prevent screen capture and depends on browser key storage rather than a hardware-backed keystore | Ships the product without app store friction; Android client closes the gap | Phase 6 |
 | R-5 | No padding; message sizes leak (NG-3) | Bucketed padding is cheap to add but interacts with the attachment design | v2 |
+| R-6 | No post-quantum post-compromise security. If ADV-8 also steals session state once, it can follow the session past DH-ratchet healing, because healing runs over X25519 | Needs an endpoint compromise *and* a quantum computer; an SPQR-style ratchet is research-grade work | Phase 7 |
+| R-7 | Identity signatures are Ed25519 only, and `IK_sig` has no rotation path, so moving identities to ML-DSA needs a cross-signed rotation flow | Forging needs a quantum computer at the time of attack, so nothing recorded today becomes forgeable | Before NIST's 2030 deprecation date |
 
 ---
 
@@ -206,3 +212,11 @@ Re-open this document when any of the following occur:
   does not grant. The substantive commitments — no password, no recovery, no
   escrow, no server-side ability to decrypt — are unchanged. Caught while
   writing the authenticated-caller extractor, before the token existed.
+- **TA-3, T-23 to T-25, ADV-8, v0.3 → v0.4.** A cryptographic inventory
+  (`CRYPTO-INVENTORY.md`) showed every recorded message was exposed to
+  harvest-now-decrypt-later, because all key agreement was X25519 and ratchet
+  public keys travel in clear headers. Session establishment became hybrid
+  PQXDH before any deployment, so no migration was needed. The same review
+  found the X3DH buffer reallocating and stranding key material (T-8),
+  non-strict Ed25519 verification, and that T-20's CI claim had nothing behind
+  it. All three fixed.

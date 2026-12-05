@@ -52,6 +52,11 @@ pub enum Error {
     #[error("replayed initial message")]
     ReplayedInitial,
 
+    /// Stored state could not be decoded: wrong version, truncated, or
+    /// corrupted.
+    #[error("malformed stored state")]
+    MalformedState,
+
     /// Envelope encoding or decoding failed.
     #[error("wire error: {0}")]
     Wire(#[from] ephemera_wire::WireError),

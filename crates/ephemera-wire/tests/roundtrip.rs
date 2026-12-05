@@ -29,6 +29,8 @@ fn prekey_envelope_roundtrips() {
         ek_a: [3; 32],
         spk_id: 9,
         opk_id: OPK_NONE,
+        pq_id: 77,
+        pq_ct: Box::new([4; PQ_CT_LEN]),
         inner: sample_ratchet(),
     };
     let bytes = env.encode();
@@ -36,6 +38,32 @@ fn prekey_envelope_roundtrips() {
         Envelope::PreKey(got) => assert_eq!(got, env),
         _ => panic!("wrong variant"),
     }
+}
+
+#[test]
+fn version_one_is_rejected() {
+    // v1 envelopes carried no ML-KEM ciphertext. Accepting one would let an
+    // attacker steer a peer into the classical-only handshake (T-24).
+    let mut bytes = sample_ratchet().encode();
+    bytes[4] = 0x01;
+    assert_eq!(Envelope::decode(&bytes), Err(WireError::BadVersion(0x01)));
+}
+
+#[test]
+fn truncated_pq_ciphertext_is_rejected() {
+    let env = PreKeyEnvelope {
+        ik_sig_a: [1; 32],
+        ik_dh_a: [2; 32],
+        ek_a: [3; 32],
+        spk_id: 9,
+        opk_id: 3,
+        pq_id: 77,
+        pq_ct: Box::new([4; PQ_CT_LEN]),
+        inner: sample_ratchet(),
+    };
+    let bytes = env.encode();
+    // Cut inside the ciphertext: header 8 + 112 bytes of fixed fields + 500.
+    assert!(Envelope::decode(&bytes[..8 + 112 + 500]).is_err());
 }
 
 #[test]

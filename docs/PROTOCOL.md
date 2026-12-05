@@ -1,8 +1,8 @@
 # Protocol specification
 
 **Project:** `ephemera`
-**Version:** 0.3
-**Status:** Phase 1 complete. Normative for the `ephemera-core` and `ephemera-wire` crates.
+**Version:** 0.4
+**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001.
 **Companion document:** `THREAT-MODEL.md` — goal and threat IDs referenced here (`G-*`, `T-*`) are defined there.
 
 Requirement keywords (MUST, SHOULD, MAY) follow RFC 2119.
@@ -21,6 +21,9 @@ Requirement keywords (MUST, SHOULD, MAY) follow RFC 2119.
 | Chain KDF | HMAC-SHA-256 | `hmac` + `sha2` |
 | AEAD | XChaCha20-Poly1305 | `chacha20poly1305` |
 | Hash | SHA-256 / SHA-512 | `sha2` |
+| KEM | ML-KEM-768 (FIPS 203) | `libcrux-ml-kem` |
+
+`libcrux-ml-kem` is formally verified with hax and F\*. Conformance test 13 cross-checks it byte for byte against RustCrypto's independent `ml-kem`. PQXDH relies on ML-KEM binding the encapsulation key into the shared secret, which removes the KEM re-encapsulation attack found in the PQXDH analysis; that property has been shown for ML-KEM, and this specification depends on it explicitly. Replacing the KEM requires re-establishing it.
 
 ### 1.1 Rationale for split identity keys
 
@@ -49,9 +52,11 @@ Every Ed25519 verification MUST be strict: small-order ("weak") public keys and 
 IK_sig (Ed25519, long-term)
   └─ signs ─> IK_dh   (X25519, long-term)
   └─ signs ─> SPK     (X25519, rotated ~weekly, retained one generation)
+  └─ signs ─> PQSPK   (ML-KEM-768, last-resort, rotated with SPK)
+  └─ signs ─> PQOPK_n (ML-KEM-768, one-time, consumed on use)
               OPK_n   (X25519, one-time, unsigned, consumed on use)
 
-X3DH ──> SK ──> RK (root key)
+PQXDH ──> SK ──> RK (root key)
                  └─ DH ratchet ──> RK', CK (chain key)
                                     └─ symmetric ratchet ──> MK (message key)
                                                               └─ HKDF ──> (aead_key, aead_nonce)
@@ -86,6 +91,10 @@ PreKeyBundle
   spk_sig      : [u8; 64]   Ed25519(IK_sig, "ephemera_spk_v1" || spk_id_be || spk_pub)
   opk_id       : u32        0xFFFFFFFF signals "none available"
   opk_pub      : [u8; 32]   all-zero when opk_id == 0xFFFFFFFF
+  pq_id        : u32
+  pq_kind      : u8         0x01 last-resort | 0x02 one-time
+  pq_pub       : [u8; 1184] ML-KEM-768 encapsulation key
+  pq_sig       : [u8; 64]   Ed25519(IK_sig, "ephemera_pqpk_v1" || pq_kind || pq_id_be || pq_pub)
 ```
 
 In the JSON API (§10) the absence of a one-time prekey is `opk_id = 4294967295` with `opk_pub` set to `null`. Clients MUST treat a `null` `opk_pub` and the sentinel `opk_id` as the same condition, and MUST reject a bundle where only one of the two indicates absence.
@@ -98,32 +107,47 @@ Client behaviour:
 - When `opk_id == 0xFFFFFFFF`, the initiator MAY proceed with the three-DH variant but MUST surface this to the user interface layer as reduced initial forward secrecy. It MUST NOT be silent (T-2).
 - SPK rotation retains the previous generation for 7 days to accommodate in-flight bundles.
 
+### 3.3 Post-quantum prekeys
+
+Every bundle carries exactly one ML-KEM-768 prekey, signed by `IK_sig`. There is no bundle without one and no classical fallback (T-24).
+
+- Clients MUST maintain at least 100 unconsumed one-time PQ prekeys and MUST replenish below 25, alongside the classical OPKs.
+- Clients MUST publish one last-resort PQ prekey and rotate it with the SPK. The server returns a one-time PQ prekey when any remain and the last-resort key otherwise.
+- The server MUST delete a one-time PQ prekey on issue, atomically, exactly as for OPKs (T-3). The last-resort key is never deleted on issue.
+- `pq_id` values are unique across both kinds for a given account, so a responder can find the decapsulation key from `pq_id` alone.
+- The signature covers `pq_kind` and `pq_id`, so a one-time key cannot be presented as last-resort or under another id (T-25). Verifiers MUST also run the FIPS 203 encapsulation-key check before encapsulating.
+
 ---
 
-## 4. X3DH
+## 4. PQXDH
 
-Alice initiates to Bob. Alice has fetched and verified Bob's bundle.
+Alice initiates to Bob. Alice has fetched and verified Bob's bundle, including the ML-KEM prekey signature. A bundle without a validly signed ML-KEM prekey MUST abort session establishment.
 
-Alice generates an ephemeral `EK_A` (X25519).
+Alice generates an ephemeral `EK_A` (X25519) and encapsulates to Bob's ML-KEM prekey:
 
 ```
 DH1 = X25519(IK_dh_A,  SPK_B)
 DH2 = X25519(EK_A,     IK_dh_B)
 DH3 = X25519(EK_A,     SPK_B)
 DH4 = X25519(EK_A,     OPK_B)      // omitted entirely if no OPK
+(CT, SS) = ML-KEM-768.Encaps(PQPK_B)
 ```
 
 ```
 F  = 0xFF repeated 32 times
 SK = HKDF-SHA-256(
-       ikm  = F || DH1 || DH2 || DH3 [|| DH4],
+       ikm  = F || DH1 || DH2 || DH3 [|| DH4] || SS,
        salt = [0u8; 32],
-       info = "ephemera_x3dh_v1",
+       info = "ephemera_pqxdh_v1",
        len  = 32
      )
 ```
 
-All DH outputs and `SK` MUST be zeroised immediately after `SK` is derived (T-8). The buffer holding the concatenation MUST be allocated at its maximum size before the first output is written: a growable buffer that reallocates frees its old storage without wiping it, leaving partial key material in freed memory. Implementations MUST check each X25519 output for the all-zero result and abort if found. The same check applies to every DH ratchet step (§5).
+An attacker must break X25519 *and* ML-KEM-768 to recover `SK`. A recording of today's traffic therefore stays sealed against a future quantum computer (T-23), and if ML-KEM were broken the protocol would be exactly as strong as classical X3DH. Because every later root key chains from `SK` (§5), breaking every ratchet DH step with a quantum computer still leaves the attacker without `RK_0`. What hybrid establishment does not provide is post-quantum post-compromise security; see R-6.
+
+The info string changed from v0.3's `ephemera_x3dh_v1`, so a classical and a hybrid derivation can never collide.
+
+All DH outputs, `SS` and `SK` MUST be zeroised immediately after `SK` is derived (T-8). The buffer holding the concatenation MUST be allocated at its maximum size (192 bytes) before the first output is written: a growable buffer that reallocates frees its old storage without wiping it, leaving partial key material in freed memory. Implementations MUST check each X25519 output for the all-zero result and abort if found. The same check applies to every DH ratchet step (§5).
 
 ### 4.1 Associated data
 
@@ -138,8 +162,12 @@ AD_ident = Encode(IK_sig_A) || Encode(IK_sig_B)
 Bob derives the same `SK` using the private counterparts. He MUST:
 
 1. Reject if `opk_id` refers to an already-consumed OPK (T-3).
-2. Reject if `EK_A` has been seen before in any session (T-3). A bounded LRU of the last 10,000 ephemeral keys is sufficient.
-3. Delete the OPK private key immediately upon successful derivation.
+2. Reject if `pq_id` refers to an already-consumed one-time PQ prekey (T-3). Last-resort PQ prekeys are reusable.
+3. Reject if `EK_A` has been seen before in any session (T-3). A bounded LRU of the last 10,000 ephemeral keys is sufficient.
+4. Decapsulate `CT`. ML-KEM uses implicit rejection: a tampered `CT` yields an unrelated `SS`, so the first AEAD fails rather than decapsulation (test 16).
+5. Delete the OPK private key and any one-time PQ decapsulation key immediately upon successful derivation.
+
+`ephemera-core` provides `ReplayGuard` for checks 1 to 3; the caller persists it.
 
 ---
 
@@ -245,7 +273,7 @@ Established ◄─────────────────────�
 ```
 Offset  Size  Field
 0       4     magic       = "EPHM"
-4       1     version     = 0x01
+4       1     version     = 0x02
 5       1     type        0x01 PreKeyEnvelope | 0x02 RatchetMessage
 6       2     reserved    = 0x0000, MUST be zero, receiver MUST reject otherwise
 8       ...   body
@@ -261,9 +289,13 @@ Offset  Size  Field
 64   32   ek_a
 96   4    spk_id
 100  4    opk_id
-104  4    inner_len
-108  ...   inner  — a complete RatchetMessage, magic and all
+104  4    pq_id
+108  1088 pq_ct    ML-KEM-768 ciphertext
+1196 4    inner_len
+1200 ...  inner    a complete RatchetMessage, magic and all
 ```
+
+Version `0x01` envelopes, which had no `pq_id` or `pq_ct`, MUST be rejected.
 
 **RatchetMessage (type 0x02)**
 
@@ -476,6 +508,11 @@ impersonation beyond the token lifetime or decryption at any point (ADV-7).
 10. **Cross-session** — a valid envelope from session A MUST fail against session B.
 11. **Atomicity under forgery** — a message with a valid header, an advanced `n`, and a forged ciphertext MUST error and leave `rk`, `n_recv`, and the skipped-key map unchanged.
 12. **Map ceiling** — the skipped-key map MUST NOT exceed `MAX_STORED_SKIPPED` across repeated large skips and ratchet steps.
+13. **ML-KEM-768 known answers** — the KEM MUST agree byte for byte with an independent implementation on keys, ciphertexts and shared secrets for fixed seeds.
+14. **PQXDH agreement** — with and without an OPK, and with one-time and last-resort PQ prekeys, both parties derive identical `SK`.
+15. **No downgrade** — a PQ prekey with a bad signature, a relabelled kind, a changed id, or another identity's signature MUST abort establishment.
+16. **Ciphertext tamper** — flipping any bit of `pq_ct` MUST cause the first AEAD to fail.
+17. **Initial replay** — a repeated `EK_A`, a consumed OPK id, or a consumed one-time PQ id MUST be rejected; a last-resort PQ key MAY be reused.
 
 Tests 4–6 SHOULD additionally be expressed as `proptest` properties over randomised delivery orderings.
 
@@ -490,3 +527,5 @@ Tests 4–6 SHOULD additionally be expressed as `proptest` properties over rando
 | O-3 | SFrame key derivation from the ratchet root for calls — Phase 5 |
 | O-4 | Bucketed padding for envelope sizes (R-5) |
 | O-5 | Key transparency log (R-1) |
+| O-6 | Post-quantum ratchet (SPQR-style) for post-quantum post-compromise security (R-6) |
+| O-7 | Post-quantum identity signatures (ML-DSA) and a cross-signed identity rotation flow (R-7) |

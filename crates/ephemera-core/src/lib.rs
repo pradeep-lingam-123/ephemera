@@ -16,6 +16,7 @@
 
 pub mod error;
 pub mod kdf;
+pub mod kem;
 pub mod keys;
 pub mod ratchet;
 pub mod x3dh;

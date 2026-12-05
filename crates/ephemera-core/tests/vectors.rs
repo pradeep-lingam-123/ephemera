@@ -91,3 +91,40 @@ fn vector_2b_x25519_rfc7748_shared_secret() {
         "agreement must commute"
     );
 }
+
+/// Test 13 — ML-KEM-768 known-answer check against a second, independent
+/// implementation. `libcrux` (formally verified, used by the protocol) and
+/// RustCrypto's `ml-kem` must agree byte for byte on the encapsulation key,
+/// the ciphertext and the shared secret for the same seeds.
+#[test]
+fn t13_ml_kem_768_cross_implementation() {
+    use ephemera_core::kem;
+    use ml_kem::kem::Decapsulate;
+    use ml_kem::{EncapsulateDeterministic, EncodedSizeUser, KemCore, MlKem768, B32};
+
+    for round in 0u8..8 {
+        let d = [round.wrapping_mul(17).wrapping_add(1); 32];
+        let z = [round.wrapping_mul(31).wrapping_add(2); 32];
+        let m = [round.wrapping_mul(7).wrapping_add(3); 32];
+
+        let mut seed = [0u8; 64];
+        seed[..32].copy_from_slice(&d);
+        seed[32..].copy_from_slice(&z);
+        let (sk_ours, pk_ours) = kem::generate_from_seed(&seed);
+        let (ct_ours, ss_ours) = kem::encapsulate_with(&pk_ours, &m).expect("valid key");
+
+        let (dk_ref, ek_ref) = MlKem768::generate_deterministic(&B32::from(d), &B32::from(z));
+        let (ct_ref, ss_ref) = ek_ref
+            .encapsulate_deterministic(&B32::from(m))
+            .expect("encapsulate");
+
+        assert_eq!(&pk_ours.0[..], &ek_ref.as_bytes()[..], "round {round}: ek");
+        assert_eq!(&ct_ours.0[..], &ct_ref[..], "round {round}: ciphertext");
+        assert_eq!(&ss_ours[..], &ss_ref[..], "round {round}: shared secret");
+
+        // And each implementation decapsulates the other's ciphertext.
+        assert_eq!(&kem::decapsulate(&sk_ours, &ct_ours)[..], &ss_ref[..]);
+        let ss_cross = dk_ref.decapsulate(&ct_ref).expect("decapsulate");
+        assert_eq!(&ss_cross[..], &ss_ours[..]);
+    }
+}

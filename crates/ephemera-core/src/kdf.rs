@@ -16,8 +16,10 @@ type HmacSha256 = Hmac<Sha256>;
 pub const INFO_ROOT: &[u8] = b"ephemera_ratchet_root_v1";
 /// Domain separation string for message key expansion.
 pub const INFO_MSG: &[u8] = b"ephemera_msg_v1";
-/// Domain separation string for X3DH.
-pub const INFO_X3DH: &[u8] = b"ephemera_x3dh_v1";
+/// Domain separation string for hybrid PQXDH (PROTOCOL.md 4). Replaced the
+/// classical `ephemera_x3dh_v1` in protocol v0.4, so a classical and a hybrid
+/// derivation can never produce the same key.
+pub const INFO_PQXDH: &[u8] = b"ephemera_pqxdh_v1";
 
 /// A 32-byte root key.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]

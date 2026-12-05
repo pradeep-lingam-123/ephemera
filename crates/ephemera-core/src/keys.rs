@@ -3,19 +3,58 @@
 //! PROTOCOL.md sections 1.1 and 3. Split identity keys: Ed25519 for signing,
 //! X25519 for agreement, bound by a self-signature. See 1.1 for why this
 //! differs from Signal's single-key XEdDSA approach.
+//!
+//! From protocol v0.4 every bundle also carries one signed ML-KEM-768 prekey
+//! (PROTOCOL.md 3.3), so session establishment is hybrid post-quantum.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand_core::OsRng;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::error::{Error, Result};
+use crate::kem::{self, KemPublicKey, KemSecretKey};
 
 /// Domain separation for the identity-DH binding signature.
 pub const CTX_IKDH: &[u8] = b"ephemera_ikdh_v1";
 /// Domain separation for signed prekey signatures.
 pub const CTX_SPK: &[u8] = b"ephemera_spk_v1";
+/// Domain separation for ML-KEM prekey signatures (PROTOCOL.md 3.3).
+pub const CTX_PQPK: &[u8] = b"ephemera_pqpk_v1";
 /// Sentinel meaning no one-time prekey was available.
 pub const OPK_NONE: u32 = 0xFFFF_FFFF;
+
+/// Which pool a post-quantum prekey came from. Signed into the prekey's
+/// signature so a last-resort key can never be passed off as one-time, or the
+/// reverse (PQXDH analysis, key confusion).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PqKind {
+    /// Reused until rotated with the signed prekey; served when the one-time
+    /// pool is empty.
+    LastResort = 0x01,
+    /// Served once and deleted.
+    OneTime = 0x02,
+}
+
+impl PqKind {
+    /// Parse the wire byte.
+    pub fn from_byte(b: u8) -> Result<Self> {
+        match b {
+            0x01 => Ok(PqKind::LastResort),
+            0x02 => Ok(PqKind::OneTime),
+            _ => Err(Error::MalformedKey),
+        }
+    }
+}
+
+fn pq_signed_message(kind: PqKind, id: u32, public: &KemPublicKey) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(CTX_PQPK.len() + 1 + 4 + kem::PUBLIC_KEY_LEN);
+    msg.extend_from_slice(CTX_PQPK);
+    msg.push(kind as u8);
+    msg.extend_from_slice(&id.to_be_bytes());
+    msg.extend_from_slice(&public.0[..]);
+    msg
+}
 
 /// A full local identity: the two long-term private keys.
 pub struct IdentityKeyPair {
@@ -67,6 +106,11 @@ impl IdentityKeyPair {
         msg.extend_from_slice(prekey.as_bytes());
         self.sign.sign(&msg)
     }
+
+    /// Sign an ML-KEM prekey, binding its kind and id (PROTOCOL.md 3.3).
+    pub fn sign_pq_prekey(&self, kind: PqKind, id: u32, prekey: &KemPublicKey) -> Signature {
+        self.sign.sign(&pq_signed_message(kind, id, prekey))
+    }
 }
 
 impl IdentityPublic {
@@ -85,6 +129,19 @@ impl IdentityPublic {
         msg.extend_from_slice(self.dh.as_bytes());
         self.sign
             .verify_strict(&msg, sig)
+            .map_err(|_| Error::BadSignature)
+    }
+
+    /// Verify an ML-KEM prekey signature, including its kind and id (T-25).
+    pub fn verify_pq_prekey(
+        &self,
+        kind: PqKind,
+        id: u32,
+        prekey: &KemPublicKey,
+        sig: &Signature,
+    ) -> Result<()> {
+        self.sign
+            .verify_strict(&pq_signed_message(kind, id, prekey), sig)
             .map_err(|_| Error::BadSignature)
     }
 
@@ -154,6 +211,42 @@ impl OneTimePreKey {
     }
 }
 
+/// A signed ML-KEM-768 prekey with its decapsulation key (PROTOCOL.md 3.3).
+pub struct PqPreKey {
+    /// Identifier referenced by initiators. Unique across both kinds.
+    pub id: u32,
+    /// Last-resort or one-time.
+    pub kind: PqKind,
+    /// Decapsulation key, wiped on drop.
+    pub secret: KemSecretKey,
+    /// Encapsulation key.
+    pub public: KemPublicKey,
+    /// Signature over `(CTX_PQPK || kind || id || public)`.
+    pub signature: Signature,
+}
+
+impl PqPreKey {
+    /// Generate and sign one ML-KEM prekey.
+    pub fn generate(id: u32, kind: PqKind, identity: &IdentityKeyPair) -> Self {
+        let (secret, public) = kem::generate();
+        let signature = identity.sign_pq_prekey(kind, id, &public);
+        PqPreKey {
+            id,
+            kind,
+            secret,
+            public,
+            signature,
+        }
+    }
+
+    /// Generate a batch of one-time ML-KEM prekeys with sequential ids.
+    pub fn generate_batch(start_id: u32, count: u32, identity: &IdentityKeyPair) -> Vec<Self> {
+        (0..count)
+            .map(|i| PqPreKey::generate(start_id + i, PqKind::OneTime, identity))
+            .collect()
+    }
+}
+
 /// The public bundle an initiator fetches from the relay (PROTOCOL.md 3.2).
 ///
 /// Every field here arrives from an untrusted server and must be verified
@@ -174,6 +267,15 @@ pub struct PreKeyBundle {
     pub opk_id: u32,
     /// One-time prekey public, `None` when unavailable.
     pub opk_pub: Option<PublicKey>,
+    /// ML-KEM prekey identifier. Always present from v0.4: there is no
+    /// classical fallback (T-24).
+    pub pq_id: u32,
+    /// Whether the ML-KEM prekey is one-time or last-resort.
+    pub pq_kind: PqKind,
+    /// ML-KEM-768 encapsulation key.
+    pub pq_pub: KemPublicKey,
+    /// Signature over the ML-KEM prekey.
+    pub pq_sig: Signature,
 }
 
 impl PreKeyBundle {
@@ -184,9 +286,14 @@ impl PreKeyBundle {
     /// nothing about whether `identity` is the person you meant to talk to.
     /// That is what safety numbers are for (PROTOCOL.md 9).
     pub fn verify(&self) -> Result<()> {
+        if (self.opk_id == OPK_NONE) != self.opk_pub.is_none() {
+            return Err(Error::MalformedKey);
+        }
         self.identity.verify_binding(&self.identity_binding)?;
         self.identity
             .verify_prekey(self.spk_id, &self.spk_pub, &self.spk_sig)?;
+        self.identity
+            .verify_pq_prekey(self.pq_kind, self.pq_id, &self.pq_pub, &self.pq_sig)?;
         Ok(())
     }
 
@@ -237,6 +344,25 @@ mod tests {
                 .is_err(),
             "swapping the prekey id must invalidate the signature"
         );
+    }
+
+    #[test]
+    fn pq_prekey_signature_binds_kind_and_id() {
+        let id = IdentityKeyPair::generate();
+        let pq = PqPreKey::generate(7, PqKind::OneTime, &id);
+        let public = id.public();
+        assert!(public
+            .verify_pq_prekey(PqKind::OneTime, 7, &pq.public, &pq.signature)
+            .is_ok());
+        assert!(
+            public
+                .verify_pq_prekey(PqKind::LastResort, 7, &pq.public, &pq.signature)
+                .is_err(),
+            "a one-time key must not verify as last-resort"
+        );
+        assert!(public
+            .verify_pq_prekey(PqKind::OneTime, 8, &pq.public, &pq.signature)
+            .is_err());
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Conformance tests 3 to 12 — PROTOCOL.md section 11.
+//! Conformance tests 3 to 17 — PROTOCOL.md section 11. Test 13, the ML-KEM
+//! known-answer check, lives in `vectors.rs`.
 //!
 //! These are the specification expressed as executable checks. Tests 5 to 9
 //! and 11 to 12 are where ratchet implementations actually break.
@@ -6,9 +7,12 @@
 //! Run just these with:
 //!     cargo test --test conformance
 
-use ephemera_core::keys::{IdentityKeyPair, OneTimePreKey, PreKeyBundle, SignedPreKey, OPK_NONE};
+use ephemera_core::keys::{
+    IdentityKeyPair, OneTimePreKey, PqKind, PqPreKey, PreKeyBundle, SignedPreKey, OPK_NONE,
+};
 use ephemera_core::ratchet::{SessionState, MAX_SKIP, MAX_STORED_SKIPPED};
-use ephemera_core::x3dh;
+use ephemera_core::x3dh::{self, ReplayGuard};
+use ephemera_core::Error;
 
 /// Two parties with everything needed to establish a session.
 struct Pair {
@@ -16,6 +20,10 @@ struct Pair {
     bob: IdentityKeyPair,
     bob_spk: SignedPreKey,
     bob_opk: OneTimePreKey,
+    /// One-time ML-KEM prekey, id 1000.
+    bob_pq_ot: PqPreKey,
+    /// Last-resort ML-KEM prekey, id 1.
+    bob_pq_lr: PqPreKey,
 }
 
 impl Pair {
@@ -23,15 +31,32 @@ impl Pair {
         let bob = IdentityKeyPair::generate();
         let bob_spk = SignedPreKey::generate(1, &bob);
         let bob_opk = OneTimePreKey::generate_batch(1, 1).pop().expect("one key");
+        let bob_pq_ot = PqPreKey::generate(1000, PqKind::OneTime, &bob);
+        let bob_pq_lr = PqPreKey::generate(1, PqKind::LastResort, &bob);
         Pair {
             alice: IdentityKeyPair::generate(),
             bob,
             bob_spk,
             bob_opk,
+            bob_pq_ot,
+            bob_pq_lr,
+        }
+    }
+
+    fn pq(&self, one_time: bool) -> &PqPreKey {
+        if one_time {
+            &self.bob_pq_ot
+        } else {
+            &self.bob_pq_lr
         }
     }
 
     fn bundle(&self, with_opk: bool) -> PreKeyBundle {
+        self.bundle_with(with_opk, true)
+    }
+
+    fn bundle_with(&self, with_opk: bool, pq_one_time: bool) -> PreKeyBundle {
+        let pq = self.pq(pq_one_time);
         PreKeyBundle {
             identity: self.bob.public(),
             identity_binding: self.bob.bind_dh(),
@@ -44,17 +69,26 @@ impl Pair {
             } else {
                 None
             },
+            pq_id: pq.id,
+            pq_kind: pq.kind,
+            pq_pub: pq.public.clone(),
+            pq_sig: pq.signature,
         }
     }
 
     /// Establish both sides. Returns (alice_session, bob_session).
     fn establish(&self, with_opk: bool) -> (SessionState, SessionState) {
-        let bundle = self.bundle(with_opk);
+        self.establish_with(with_opk, true)
+    }
+
+    fn establish_with(&self, with_opk: bool, pq_one_time: bool) -> (SessionState, SessionState) {
+        let bundle = self.bundle_with(with_opk, pq_one_time);
         let (sk_a, initial) = x3dh::initiate(&self.alice, &bundle).expect("initiate");
         let sk_b = x3dh::respond(
             &self.bob,
             &self.bob_spk,
             if with_opk { Some(&self.bob_opk) } else { None },
+            self.pq(pq_one_time),
             &self.alice.public().dh,
             &initial,
         )
@@ -84,6 +118,7 @@ fn t3_x3dh_agreement_four_dh() {
         &p.bob,
         &p.bob_spk,
         Some(&p.bob_opk),
+        &p.bob_pq_ot,
         &p.alice.public().dh,
         &initial,
     )
@@ -98,8 +133,15 @@ fn t3b_x3dh_agreement_three_dh() {
     let bundle = p.bundle(false);
     assert!(bundle.is_reduced_forward_secrecy());
     let (sk_a, initial) = x3dh::initiate(&p.alice, &bundle).expect("initiate");
-    let sk_b =
-        x3dh::respond(&p.bob, &p.bob_spk, None, &p.alice.public().dh, &initial).expect("respond");
+    let sk_b = x3dh::respond(
+        &p.bob,
+        &p.bob_spk,
+        None,
+        &p.bob_pq_ot,
+        &p.alice.public().dh,
+        &initial,
+    )
+    .expect("respond");
     assert_eq!(sk_a.0, sk_b.0);
 }
 
@@ -288,4 +330,136 @@ fn t12_skipped_map_ceiling() {
         MAX_STORED_SKIPPED,
         "the map fills to the ceiling and evicts beyond it"
     );
+}
+
+/// Test 14 — PQXDH agreement in all four shapes: with and without a classical
+/// one-time prekey, and with a one-time or last-resort ML-KEM prekey. Both
+/// sides must derive the same `SK`, proven by a round trip each way.
+#[test]
+fn t14_pqxdh_agreement_all_variants() {
+    for with_opk in [true, false] {
+        for pq_one_time in [true, false] {
+            let p = Pair::new();
+            let (mut a, mut b) = p.establish_with(with_opk, pq_one_time);
+            let m = a.encrypt(b"hybrid").expect("encrypt");
+            assert_eq!(
+                b.decrypt(&m).expect("decrypt"),
+                b"hybrid",
+                "opk={with_opk} pq_one_time={pq_one_time}"
+            );
+            let r = b.encrypt(b"reply").expect("encrypt");
+            assert_eq!(a.decrypt(&r).expect("decrypt"), b"reply");
+        }
+    }
+}
+
+/// Test 15 — no downgrade. A bundle whose ML-KEM prekey signature is wrong,
+/// is for a different kind or id, or belongs to another identity MUST abort
+/// session establishment (T-24, T-25).
+#[test]
+fn t15_bad_pq_prekey_aborts() {
+    let p = Pair::new();
+    let other = IdentityKeyPair::generate();
+
+    let mut bad_sig = p.bundle(true);
+    bad_sig.pq_sig = p.bob_spk.signature;
+    assert!(matches!(
+        x3dh::initiate(&p.alice, &bad_sig),
+        Err(Error::BadSignature)
+    ));
+
+    let mut wrong_kind = p.bundle(true);
+    wrong_kind.pq_kind = PqKind::LastResort;
+    assert!(
+        x3dh::initiate(&p.alice, &wrong_kind).is_err(),
+        "a one-time key relabelled last-resort must not verify"
+    );
+
+    let mut wrong_id = p.bundle(true);
+    wrong_id.pq_id += 1;
+    assert!(x3dh::initiate(&p.alice, &wrong_id).is_err());
+
+    let stranger = PqPreKey::generate(1000, PqKind::OneTime, &other);
+    let mut substituted = p.bundle(true);
+    substituted.pq_pub = stranger.public.clone();
+    substituted.pq_sig = stranger.signature;
+    assert!(
+        x3dh::initiate(&p.alice, &substituted).is_err(),
+        "an ML-KEM key signed by someone else must be rejected"
+    );
+}
+
+/// Test 16 — flipping any bit of the ML-KEM ciphertext changes Bob's `SK`
+/// (implicit rejection), so the first message MUST fail to decrypt.
+#[test]
+fn t16_pq_ciphertext_tamper_fails_first_aead() {
+    let p = Pair::new();
+    let bundle = p.bundle(true);
+    let (sk_a, mut initial) = x3dh::initiate(&p.alice, &bundle).expect("initiate");
+    initial.pq_ct.0[123] ^= 0x40;
+
+    let sk_b = x3dh::respond(
+        &p.bob,
+        &p.bob_spk,
+        Some(&p.bob_opk),
+        &p.bob_pq_ot,
+        &p.alice.public().dh,
+        &initial,
+    )
+    .expect("decapsulation never errors");
+    assert_ne!(sk_a.0, sk_b.0);
+
+    let ad = x3dh::associated_data(&p.alice.public().sign, &p.bob.public().sign);
+    let mut a = SessionState::initiator(sk_a, ad, p.bob.public().sign, p.bob_spk.public())
+        .expect("initiator");
+    let mut b = SessionState::responder(
+        sk_b,
+        ad,
+        p.alice.public().sign,
+        x25519_dalek::StaticSecret::from(*p.bob_spk.secret.as_bytes()),
+    )
+    .expect("responder");
+    let m = a.encrypt(b"tampered handshake").expect("encrypt");
+    assert!(b.decrypt(&m).is_err());
+}
+
+/// Test 17 — replay of an initial message. A repeated `EK_A`, a consumed
+/// classical one-time prekey, or a consumed ML-KEM one-time prekey MUST be
+/// rejected. A last-resort ML-KEM key may be reused by a fresh initiator.
+#[test]
+fn t17_initial_message_replay_is_rejected() {
+    let p = Pair::new();
+    let mut guard = ReplayGuard::new();
+
+    let (_, first) = x3dh::initiate(&p.alice, &p.bundle(true)).expect("initiate");
+    guard.admit(&first, PqKind::OneTime).expect("fresh");
+    assert!(
+        matches!(
+            guard.admit(&first, PqKind::OneTime),
+            Err(Error::ReplayedInitial)
+        ),
+        "same EK_A twice"
+    );
+
+    // A new EK_A that reuses the consumed classical OPK.
+    let (_, reuse_opk) = x3dh::initiate(&p.alice, &p.bundle(true)).expect("initiate");
+    assert!(matches!(
+        guard.admit(&reuse_opk, PqKind::OneTime),
+        Err(Error::PrekeyConsumed)
+    ));
+
+    // A new EK_A, no classical OPK, but the consumed one-time ML-KEM key.
+    let (_, reuse_pq) = x3dh::initiate(&p.alice, &p.bundle(false)).expect("initiate");
+    assert!(matches!(
+        guard.admit(&reuse_pq, PqKind::OneTime),
+        Err(Error::PrekeyConsumed)
+    ));
+
+    // Last-resort keys are reusable by design.
+    let (_, lr1) = x3dh::initiate(&p.alice, &p.bundle_with(false, false)).expect("initiate");
+    let (_, lr2) = x3dh::initiate(&p.alice, &p.bundle_with(false, false)).expect("initiate");
+    guard.admit(&lr1, PqKind::LastResort).expect("fresh");
+    guard
+        .admit(&lr2, PqKind::LastResort)
+        .expect("fresh EK_A, reusable key");
 }
