@@ -54,9 +54,10 @@ envelopes of identical length, and that a non-zero padding byte is rejected.
 - **Retire the dalek exception.** Move to curve25519-dalek 5 (x25519-dalek 3,
   ed25519-dalek 3) and delete RUSTSEC-2026-0620 from `deny.toml` and
   `.cargo/audit.toml`.
-- **Pull and pin the images.** `deploy/stack.yml` and `relay.Dockerfile`
-  have not been built yet (no Docker Hub access where they were written).
-  Build once on a real host and pin every image to its digest.
+- **Run the stack on a real host.** CI proves the images exist and the
+  relay image builds, but `deploy/stack.yml` has not yet run end to end with
+  a real domain. Do it, run `deploy/tlscheck` and `web/tests/e2e.py` against
+  it, then pin every image to its digest.
 - **Header encryption (O-1).** Hides `ratchet_pub` and counters from the
   relay, which also removes the clear-header HNDL exposure noted in
   CRYPTO-INVENTORY.md §5.1.

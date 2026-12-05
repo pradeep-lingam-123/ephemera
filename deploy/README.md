@@ -87,11 +87,13 @@ The local test needs two coturn flags that must never be used in
 production: `--allowed-peer-ip=127.0.0.1 --allow-loopback-peers`. The
 exception covered 127.0.0.1 and nothing else.
 
-Not tested here: the Docker images themselves. Docker Hub was not reachable
-from the build environment, so `relay.Dockerfile` and the image tags in
-`stack.yml` have not been pulled or built. The commands the Dockerfile runs
-(`cargo build --release --locked`, `web/build.sh`) were run natively. Pull
-once, then pin each image to its digest.
+Docker Hub was not reachable from where this was written, so the images
+were never run there. CI covers that gap on every push: the `deploy` job
+pulls both pinned images, validates the Caddyfile inside `caddy:2.11.3`,
+checks that the stack refuses an empty TURN secret, and builds
+`relay.Dockerfile`. What has not been done yet is running the whole stack on
+a real host with a real domain. Do that once, then pin each image to its
+digest.
 
 ## Things to know
 
