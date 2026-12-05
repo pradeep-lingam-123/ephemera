@@ -34,9 +34,16 @@ base64 = "0.22"
 hex.workspace = true
 sha2.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+object_store = { version = "0.12", features = ["aws"] }
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [dev-dependencies]
 ephemera-core = { path = "../crates/ephemera-core" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tokio = { version = "1", features = ["full"] }
 x25519-dalek.workspace = true
+tokio-tungstenite = "0.24"
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+ephemera-wire.workspace = true

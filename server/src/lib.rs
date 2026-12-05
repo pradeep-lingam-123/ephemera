@@ -14,10 +14,13 @@
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod hub;
 pub mod limits;
 pub mod routes;
+pub mod storage;
 pub mod sweep;
 
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -32,21 +35,41 @@ pub struct AppState {
     pub db: sqlx::PgPool,
     /// Per-account rate limits.
     pub limits: Arc<limits::RateLimiter>,
+    /// Live-delivery wake-ups.
+    pub hub: Arc<hub::Hub>,
+    /// Attachment ciphertext storage.
+    pub blobs: storage::BlobStore,
+    /// Runtime configuration.
+    pub config: Arc<config::Config>,
 }
 
 impl AppState {
-    /// State over a connection pool, with fresh in-memory limiters.
-    pub fn new(db: sqlx::PgPool) -> Self {
+    /// Build state and start the Postgres listener that drives live delivery.
+    /// Must be called inside a Tokio runtime.
+    pub fn new(db: sqlx::PgPool, blobs: storage::BlobStore, config: config::Config) -> Self {
+        let hub = Arc::new(hub::Hub::default());
+        hub::spawn_listener(db.clone(), hub.clone());
         AppState {
             db,
             limits: Arc::new(limits::RateLimiter::default()),
+            hub,
+            blobs,
+            config: Arc::new(config),
         }
     }
 }
 
 /// Build the relay's router. Kept separate from `main` so tests can drive the
 /// exact same routes in-process.
-pub fn app(state: AppState, max_body: usize) -> Router {
+pub fn app(state: AppState) -> Router {
+    let max_body = state.config.max_body;
+    let max_blob = state.config.max_blob;
+    // Attachments get their own, larger body limit; everything else keeps
+    // the 1 MiB ceiling.
+    let blobs = Router::new()
+        .route("/v1/blobs", post(routes::blobs::upload))
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(max_blob));
     Router::new()
         .route("/health/live", get(routes::health::live))
         .route("/health/ready", get(routes::health::ready))
@@ -56,10 +79,10 @@ pub fn app(state: AppState, max_body: usize) -> Router {
         .route("/v1/keys/prekeys", post(routes::keys::publish))
         .route("/v1/keys/count", get(routes::keys::count))
         .route("/v1/keys/:username", get(routes::keys::bundle))
-        .route("/v1/blobs", post(routes::blobs::upload))
         .route("/v1/blobs/:blob_id", get(routes::blobs::fetch))
         .route("/v1/ws", get(routes::ws::handler))
         .layer(RequestBodyLimitLayer::new(max_body))
+        .merge(blobs)
         // TraceLayer logs method, path, and status. It MUST NOT be configured
         // to log bodies or headers: that would defeat T-19 in one line.
         .layer(TraceLayer::new_for_http())

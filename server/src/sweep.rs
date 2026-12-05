@@ -7,7 +7,11 @@
 
 use std::time::Duration;
 
+use crate::storage;
 use crate::AppState;
+
+/// Days an undelivered envelope or unfetched blob is kept.
+pub const RETENTION_DAYS: i32 = 30;
 
 /// How often the sweeper runs.
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
@@ -27,6 +31,34 @@ pub async fn run_once(state: &AppState) -> Result<u64, sqlx::Error> {
                            AND n.created_at > s.created_at)",
     ] {
         removed += sqlx::query(sql).execute(&state.db).await?.rows_affected();
+    }
+
+    // Undelivered envelopes do not wait forever (T-19).
+    removed +=
+        sqlx::query("DELETE FROM envelopes WHERE created_at < now() - make_interval(days => $1)")
+            .bind(RETENTION_DAYS)
+            .execute(&state.db)
+            .await?
+            .rows_affected();
+
+    // Blobs: consumed one-view blobs and anything past its expiry. Delete
+    // the object first, then the row, so a crash in between leaves a row
+    // pointing at nothing rather than an orphaned object nobody can find.
+    let doomed: Vec<String> = sqlx::query_scalar(
+        "SELECT storage_key FROM blobs
+          WHERE state = 'consumed' OR expires_at <= now()
+          LIMIT 1000",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    for key in doomed {
+        if storage::delete(&state.blobs, &key).await.is_ok() {
+            removed += sqlx::query("DELETE FROM blobs WHERE storage_key = $1")
+                .bind(&key)
+                .execute(&state.db)
+                .await?
+                .rows_affected();
+        }
     }
     Ok(removed)
 }

@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use ephemera_server::config::Config;
-use ephemera_server::{app, sweep, AppState};
+use ephemera_server::{app, storage, sweep, AppState};
 use sqlx::postgres::PgPoolOptions;
 
 #[tokio::main]
@@ -25,13 +25,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::migrate!("./migrations").run(&db).await?;
     tracing::info!("migrations applied");
 
-    let state = AppState::new(db);
+    let blobs = match cfg.blob_backend.as_str() {
+        "s3" => storage::s3_from_env()?,
+        _ => storage::local(&cfg.blob_dir)?,
+    };
+    let bind = cfg.bind.clone();
+    let state = AppState::new(db, blobs, cfg);
     sweep::spawn(state.clone());
 
-    let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
-    tracing::info!(bind = %cfg.bind, "relay listening");
+    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    tracing::info!(bind = %bind, "relay listening");
 
-    axum::serve(listener, app(state, cfg.max_body))
+    axum::serve(listener, app(state))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 

@@ -15,6 +15,9 @@ services:
       timeout: 3s
       retries: 10
 
+  # Optional: run the relay with BLOB_BACKEND=s3, S3_ENDPOINT=http://127.0.0.1:9000,
+  # S3_BUCKET=ephemera, AWS_ACCESS_KEY_ID=ephemera, AWS_SECRET_ACCESS_KEY=devonlydevonly.
+  # Without it the relay stores blobs in ./blobdata.
   minio:
     image: minio/minio:latest
     command: server /data --console-address ":9001"

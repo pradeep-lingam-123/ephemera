@@ -31,11 +31,15 @@ pub async fn relay(db: PgPool) -> Relay {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let state = AppState::new(db.clone());
+    let dir = std::env::temp_dir().join(format!("ephemera-test-{}", uuid::Uuid::new_v4()));
+    let blobs = ephemera_server::storage::local(dir.to_str().expect("utf-8")).expect("blob dir");
+    let mut config = ephemera_server::config::Config::from_env();
+    config.max_blob = 4 * 1024 * 1024;
+    config.turn_secret = Some("test-turn-secret".into());
+    config.turn_urls = vec!["turn:turn.example.test:3478?transport=udp".into()];
+    let state = AppState::new(db.clone(), blobs, config);
     tokio::spawn(async move {
-        axum::serve(listener, app(state, 1024 * 1024))
-            .await
-            .expect("serve");
+        axum::serve(listener, app(state)).await.expect("serve");
     });
     Relay {
         base: format!("http://{addr}"),
@@ -238,4 +242,74 @@ pub fn parse_bundle(v: &Value) -> PreKeyBundle {
 
 pub fn is_opk_none(v: &Value) -> bool {
     v["opk_id"].as_u64() == Some(OPK_NONE as u64) && v["opk_pub"].is_null()
+}
+
+// ---------------------------------------------------------------- WebSocket
+
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+
+pub type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Open `/v1/ws` the way a browser does: the token rides in a subprotocol.
+pub async fn ws_connect(relay: &Relay, token: Option<&str>) -> Result<Ws, String> {
+    let mut req = format!("{}/v1/ws", relay.ws_base)
+        .into_client_request()
+        .expect("request");
+    let protocols = match token {
+        Some(t) => format!("ephemera.v1, bearer.{t}"),
+        None => "ephemera.v1".to_string(),
+    };
+    req.headers_mut()
+        .insert("Sec-WebSocket-Protocol", protocols.parse().expect("header"));
+    match tokio_tungstenite::connect_async(req).await {
+        Ok((ws, resp)) => {
+            assert_eq!(
+                resp.headers()
+                    .get("sec-websocket-protocol")
+                    .map(|v| v.to_str().unwrap()),
+                Some("ephemera.v1"),
+                "server must select the ephemera.v1 subprotocol or browsers abort"
+            );
+            Ok(ws)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub async fn ws_send(ws: &mut Ws, v: Value) {
+    ws.send(Message::Text(v.to_string()))
+        .await
+        .expect("ws send");
+}
+
+/// Next JSON frame, or `None` on close or after `secs`.
+pub async fn ws_next(ws: &mut Ws, secs: u64) -> Option<Value> {
+    loop {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(secs), ws.next())
+            .await
+            .ok()??
+            .ok()?;
+        match msg {
+            Message::Text(t) => return Some(serde_json::from_str(&t).expect("json frame")),
+            Message::Close(_) => return None,
+            _ => continue,
+        }
+    }
+}
+
+/// Wait for the close frame and return its code.
+pub async fn ws_close_code(ws: &mut Ws, secs: u64) -> Option<u16> {
+    loop {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(secs), ws.next())
+            .await
+            .ok()??;
+        match msg {
+            Ok(Message::Close(Some(f))) => return Some(f.code.into()),
+            Ok(Message::Close(None)) | Err(_) => return None,
+            _ => continue,
+        }
+    }
 }

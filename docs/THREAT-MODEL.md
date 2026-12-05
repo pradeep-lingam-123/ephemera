@@ -155,7 +155,7 @@ Listing these is a security control in its own right: a guarantee the UI implies
 |---|---|---|
 | T-17 | Push notification payload leaks message content to APNs/FCM | Push carries a wake signal only; zero message content, zero sender identity |
 | T-18 | Platform cloud backup exfiltrates the local key store or message DB | Explicit backup exclusion (`allowBackup=false`, iCloud exclusion attributes); documented in the deployment guide |
-| T-19 | Server logs retain routing metadata beyond operational need | No message-level logging; IP logs disabled at the reverse proxy; documented retention policy of zero for delivery records post-ack |
+| T-19 | Server logs retain routing metadata beyond operational need | No message-level logging; IP logs disabled at the reverse proxy; delivery records deleted on acknowledgement, undelivered envelopes and blobs after 30 days; tokens and blob recipients travel in headers, never URLs |
 | T-20 | Dependency compromise in the supply chain | `cargo-audit` and `cargo-deny` in CI as blocking checks; lockfile committed; SBOM generated per release |
 | T-21 | Username enumeration via registration or lookup timing | Constant-time-ish uniform responses on lookup; per-IP rate limiting; accepted as low severity (A-7) |
 

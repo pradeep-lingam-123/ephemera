@@ -494,6 +494,32 @@ This is what "no recoverable credential" means in this specification: nothing
 the server holds, and nothing the operator can be compelled to produce, allows
 impersonation beyond the token lifetime or decryption at any point (ADV-7).
 
+Browsers cannot set headers on a WebSocket, so `/v1/ws` also accepts the token as a subprotocol: the client offers `["ephemera.v1", "bearer.<token>"]` and the server selects `ephemera.v1`. Tokens never appear in a URL, where they would reach access logs (T-19).
+
+A WebSocket MUST NOT outlive the token that opened it. The relay closes the connection with code `4001` when the token expires; the client signs a new challenge and reconnects. Checking only at connect time would make the effective bound the connection's lifetime, not 15 minutes.
+
+### 10.3 Envelope stream
+
+`/v1/ws` carries JSON text frames.
+
+| Direction | Frame | Meaning |
+|---|---|---|
+| client → relay | `{"type":"send","ref":R,"to":USERNAME,"body":B64}` | Queue an envelope. `ref` is the client's reference, at most 64 bytes |
+| relay → client | `{"type":"sent","ref":R}` | Queued |
+| relay → client | `{"type":"error","ref":R,"code":C}` | Refused: `bad_envelope`, `unknown_recipient`, `bad_recipient`, `mailbox_full`, `rate_limited`, `bad_frame`, `internal` |
+| relay → client | `{"type":"envelope","id":UUID,"from":USERNAME,"body":B64}` | A queued envelope |
+| client → relay | `{"type":"ack","id":UUID}` | Received; the relay deletes it |
+
+The relay validates only what routing needs: base64, the 64 KiB ceiling (§6.4) and the envelope structure. Delivery is at-least-once: an envelope is redelivered on reconnect until acknowledged, and duplicates are harmless because the ratchet rejects replays (T-5). On acknowledgement the row is deleted. Undelivered envelopes are deleted after 30 days. Each account may hold 10,000 queued envelopes and send 600 per minute.
+
+`from` is the relay's claim. It tells the recipient which session to try, and nothing more: `AD_ident` binds both identities into every AEAD tag (§6.3), so a relay that lies about `from` produces a message that fails to decrypt, not one attributed to the wrong person.
+
+### 10.4 Blobs
+
+`POST /v1/blobs` takes the attachment ciphertext as the raw body, with the recipient in `X-Ephemera-Recipient` and one-view status in `X-Ephemera-One-View: 1|0`. Headers rather than the query string keep the recipient out of access logs. The relay returns a random 256-bit `blob_id` (T-9). Bodies are limited to 25 MiB by default.
+
+`GET /v1/blobs/{blob_id}` succeeds only for the recipient; anyone else gets 404. One-view blobs are consumed with the single atomic statement in §8.1 and answer 410 thereafter. Consumed objects are deleted from storage at once and in any case by the next sweep, within 60 seconds. Unfetched blobs expire after 30 days.
+
 ---
 
 ## 11. Conformance vectors
