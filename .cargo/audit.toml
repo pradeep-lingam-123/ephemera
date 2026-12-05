@@ -1,7 +1,17 @@
-# cargo-audit's copy of the exceptions in deny.toml, where each one is
-# explained. Keep the two lists identical.
+# cargo-audit exceptions. The first two mirror deny.toml, where the reasons
+# are written out; keep them in step.
+#
+# The last two exist only here. cargo-audit reads every package in
+# Cargo.lock, and sqlx 0.8 records its MySQL and SQLite back ends in the
+# lockfile even when only Postgres is enabled. They appear in no dependency
+# graph: `cargo tree --workspace --all-features --target all -e all -i rsa`
+# prints nothing, and the same holds for libsqlite3-sys, sqlx-mysql and
+# sqlx-sqlite. cargo-deny, which reads the real graph, does not report them.
+# Re-check whenever sqlx features change.
 [advisories]
 ignore = [
     "RUSTSEC-2026-0620", # curve25519-dalek AVX-512: backend not compiled here
     "RUSTSEC-2026-0543", # chrono unmaintained: required by sqlx and object_store
+    "RUSTSEC-2023-0071", # rsa (sqlx-mysql): lockfile only, never compiled
+    "RUSTSEC-2026-0459", # libsqlite3-sys (sqlx-sqlite): lockfile only, never compiled
 ]
