@@ -34,6 +34,7 @@ Primitives added since the audit:
 | AES-128-GCM, SFrame 0x0004 | WebCrypto in the media worker; key schedule in `core/sframe.rs` | Call media (§13) | Holds as a cipher. The call secret travels inside the ratchet, so media is as HNDL-exposed as the session (R-6) |
 | HMAC-SHA-1 | `hmac` + `sha1` | TURN REST credentials (T-16) | Holds. Authenticates relay use only; protects no content |
 | SHA-512 | `sha2` | Safety numbers (§9), now implemented | Holds |
+| TLS 1.3, X25519MLKEM768 preferred | Caddy 2.11.3 (Go `crypto/tls`) | Browser to relay (§14.3). Replaces the "not started" row in §2 | **Holds** for clients that offer the hybrid group, verified with a hybrid-only handshake and from Chromium. Clients offering only X25519 remain HNDL for metadata |
 
 ---
 

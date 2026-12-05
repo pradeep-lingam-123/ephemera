@@ -1,0 +1,87 @@
+# The deployable service: relay, Postgres, Caddy (TLS) and coturn (calls).
+#
+#   cp deploy/.env.example deploy/.env      # then fill it in
+#   docker compose -f deploy/stack.yml up -d --build
+#
+# Every secret and host-specific value is required. Compose refuses to start
+# with any of them unset, because the failure modes of the defaults are bad:
+# an empty TURN secret lets anyone mint TURN credentials. See deploy/README.md
+# for DNS and firewall.
+
+x-required:
+  domain: &domain ${EPHEMERA_DOMAIN:?set EPHEMERA_DOMAIN in deploy/.env}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ephemera
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: ephemera
+    # No published port: only the relay, on the internal network, reaches it.
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ephemera"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # Plain HTTP on the internal network only. Caddy is the only way in.
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/relay.Dockerfile
+    environment:
+      DATABASE_URL: postgres://ephemera:${POSTGRES_PASSWORD}@postgres:5432/ephemera
+      TURN_SECRET: ${TURN_SECRET:?set TURN_SECRET in deploy/.env}
+      TURN_URLS: turn:${EPHEMERA_DOMAIN}:3478?transport=udp,turn:${EPHEMERA_DOMAIN}:3478?transport=tcp
+      RUST_LOG: info
+    volumes:
+      - blobs:/var/lib/ephemera
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # TLS 1.3, X25519MLKEM768 preferred (Caddyfile). Gets and renews the
+  # certificate itself, which needs ports 80 and 443 reachable.
+  caddy:
+    image: caddy:2.11.3
+    environment:
+      EPHEMERA_DOMAIN: *domain
+      RELAY_UPSTREAM: relay:8080
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - relay
+    restart: unless-stopped
+
+  # TURN for calls. Host networking: TURN hands its own addresses to callers,
+  # and Docker's port mapping would put a second NAT in the way. The secret
+  # is an argument because coturn's config file cannot read the environment;
+  # like deploy/.env itself, it is visible to root on the host.
+  coturn:
+    image: coturn/coturn:4.6.3
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command:
+      - -c
+      - /etc/coturn/turnserver.conf
+      - --static-auth-secret=${TURN_SECRET}
+      - --realm=${EPHEMERA_DOMAIN}
+      - --external-ip=${TURN_EXTERNAL_IP:?set TURN_EXTERNAL_IP in deploy/.env}
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  blobs:
+  caddy_data:
+  caddy_config:

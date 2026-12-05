@@ -3,6 +3,10 @@
 Run a relay with the client and a TURN server first (see web/tests/README.md),
 then:  python3 web/tests/e2e.py [http://127.0.0.1:8090]
 
+Against an https:// address the test also asks the browser which TLS key
+exchange it negotiated, and fails unless it is E2E_TLS_GROUP (default
+X25519MLKEM768). Set E2E_INSECURE_TLS=1 for a certificate from a local CA.
+
 Alice and Bob each get their own browser context, so their own IndexedDB,
 keys and WebSocket. Everything between them goes through the relay as
 ciphertext; nothing in this test reaches into Rust or bypasses the UI except
@@ -19,6 +23,9 @@ import time
 from playwright.sync_api import expect, sync_playwright
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8090"
+HTTPS = BASE.startswith("https://")
+TLS_GROUP = os.environ.get("E2E_TLS_GROUP", "X25519MLKEM768")
+INSECURE = os.environ.get("E2E_INSECURE_TLS") == "1"
 SHOTS = os.environ.get("E2E_SHOTS", os.path.join(tempfile.gettempdir(), "ephemera-e2e"))
 os.makedirs(SHOTS, exist_ok=True)
 
@@ -32,6 +39,22 @@ PNG = bytes.fromhex(
 
 def shot(page, name):
     page.screenshot(path=os.path.join(SHOTS, f"{name}.png"))
+
+
+def watch_tls(page):
+    """Record the TLS parameters Chromium reports for the page itself."""
+    seen = {}
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Network.enable")
+
+    def on_response(event):
+        details = event["response"].get("securityDetails")
+        if details and event.get("type") == "Document":
+            seen["protocol"] = details.get("protocol")
+            seen["group"] = details.get("keyExchangeGroup")
+
+    cdp.on("Network.responseReceived", on_response)
+    return seen
 
 
 def sign_up(page, name):
@@ -70,9 +93,10 @@ def main():
             "--use-fake-ui-for-media-stream",
             "--use-fake-device-for-media-stream",
         ])
-        perms = {"permissions": ["camera", "microphone"]}
-        alice = browser.new_context(**perms).new_page()
-        bob = browser.new_context(**perms).new_page()
+        opts = {"permissions": ["camera", "microphone"], "ignore_https_errors": INSECURE}
+        alice = browser.new_context(**opts).new_page()
+        bob = browser.new_context(**opts).new_page()
+        tls = watch_tls(alice)
         for who, page in (("alice", alice), ("bob", bob)):
             page.on("console", lambda m, who=who: m.type == "error" and errors.append(f"{who}: {m.text}"))
             page.on("pageerror", lambda e, who=who: errors.append(f"{who}: {e}"))
@@ -81,6 +105,10 @@ def main():
         sign_up(alice, alice_name)
         sign_up(bob, bob_name)
         print("1. both accounts registered, keys published, sockets online")
+        if HTTPS:
+            assert tls.get("protocol") == "TLS 1.3", f"TLS: {tls}"
+            assert tls.get("group") == TLS_GROUP, f"negotiated {tls.get('group')}, wanted {TLS_GROUP}"
+            print(f"   transport: {tls['protocol']}, key exchange {tls['group']}")
 
         # -- first message: PQXDH through the relay ---------------------
         open_chat(alice, bob_name)

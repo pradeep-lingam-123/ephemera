@@ -1,8 +1,8 @@
 # Protocol specification
 
 **Project:** `ephemera`
-**Version:** 0.5
-**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3.
+**Version:** 0.6
+**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3).
 **Companion document:** `THREAT-MODEL.md` — goal and threat IDs referenced here (`G-*`, `T-*`) are defined there.
 
 Requirement keywords (MUST, SHOULD, MAY) follow RFC 2119.
@@ -658,3 +658,14 @@ The client persists state after every ratchet step and before the resulting enve
 - One-view and expiring content is never written to storage (§8.2, §8.3).
 - All protocol logic runs in Rust compiled to WebAssembly. JavaScript moves bytes and draws the UI; it never builds an envelope or derives a key.
 - Every response carries a Content Security Policy with no inline script or style: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a `Permissions-Policy` limiting camera and microphone to the page itself.
+
+### 14.3 Transport
+
+The relay speaks plain HTTP and MUST NOT listen on a public interface. A TLS terminator in front of it (`deploy/Caddyfile`) MUST:
+
+- accept TLS 1.3 only. Hybrid groups exist only in 1.3, and 1.3 signs the handshake transcript, so an attacker cannot remove the hybrid key share from a client that offered it;
+- prefer `X25519MLKEM768`, falling back to `X25519` for clients that do not offer it, so recorded handshakes of capable clients stay confidential against a future quantum computer (ADV-8);
+- send `Strict-Transport-Security` for at least a year, and redirect plain HTTP;
+- pass the relay's security headers (§14.2) through unchanged.
+
+For the protocol, this layer is defence in depth. For the web client it is not: it is what authenticates the code the browser runs (THREAT-MODEL.md TA-5, T-26).

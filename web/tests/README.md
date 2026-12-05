@@ -19,17 +19,18 @@ disappearing messages, a reload from encrypted storage, and a video call that
 must connect through TURN only with every frame passing through SFrame.
 
 1. Build the client: `web/build.sh` (or `web\build.ps1` on Windows).
-2. Start a TURN server. With coturn on one machine:
+2. Start coturn with the production config plus two test-only flags:
 
    ```sh
-   turnserver -n --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 \
-     --listening-port=3478 --min-port=49160 --max-port=49300 \
-     --use-auth-secret --static-auth-secret=e2e-turn-secret \
-     --realm=ephemera.test --allow-loopback-peers \
-     --no-tls --no-dtls --no-cli --fingerprint
+   turnserver -c deploy/turnserver.conf \
+     --static-auth-secret=e2e-turn-secret --realm=ephemera.test \
+     --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 \
+     --allowed-peer-ip=127.0.0.1 --allow-loopback-peers
    ```
 
-   `--allow-loopback-peers` is only for this single-machine test.
+   The last two let both browsers on this machine reach each other's relay
+   address. Never use them in production: the config denies loopback and
+   every private range on purpose.
 
 3. Start the relay serving the client:
 
@@ -44,3 +45,18 @@ must connect through TURN only with every frame passing through SFrame.
    `python3 web/tests/e2e.py http://127.0.0.1:8090`.
 
 Screenshots of each stage go to `$E2E_SHOTS` (default: a temp folder).
+
+### Through TLS
+
+To test the deployed shape, put Caddy in front with `deploy/Caddyfile`:
+
+```sh
+EPHEMERA_DOMAIN=localhost RELAY_UPSTREAM=127.0.0.1:8090 \
+  caddy run --config deploy/Caddyfile --adapter caddyfile
+E2E_INSECURE_TLS=1 python3 web/tests/e2e.py https://localhost
+```
+
+Against `https://` the test also asks Chromium which key exchange it
+negotiated and fails unless it is X25519MLKEM768 (override with
+`E2E_TLS_GROUP`). `E2E_INSECURE_TLS=1` accepts Caddy's local CA for
+`localhost`; leave it off against a real certificate.

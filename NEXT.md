@@ -5,28 +5,34 @@
 
 ## Right now
 
-Put the relay behind TLS that negotiates a hybrid post-quantum key exchange.
+Pad every `Content` to a size bucket before it is encrypted (O-4, R-5).
 
-Everything the README describes now exists and is tested, but only on
-`127.0.0.1`. TA-5 assumes TLS between client and relay, and the inventory
-(CRYPTO-INVENTORY.md §2) still lists that link as "not started" and HNDL for
-metadata: who talks to whom, when, and how much.
+With TLS in place, ciphertext length is the most obvious thing left that the
+relay and anyone watching it can read. A 2-byte "ok" and a 900-byte
+paragraph produce envelopes of visibly different sizes, and receipts and
+call signalling have recognisable lengths of their own.
 
-Write `deploy/Caddyfile` and add `caddy` and `coturn` services to
-`deploy/docker-compose.yml`:
+Where: `crates/ephemera-core/src/content.rs`. `Content::encode` writes an
+18-byte header, `body_len` and the body; `Content::decode` rejects any
+input whose length is not exactly `18 + body_len`. Padding goes after the
+body, so `body_len` already tells the receiver where the real body ends.
 
-- Caddy terminates TLS for the relay and proxies `/v1/ws` as a WebSocket.
-  Recent Caddy builds offer `X25519MLKEM768` by default; confirm it rather
-  than assume it.
-- Caddy must pass the relay's own CSP and security headers through untouched
-  (PROTOCOL.md §14.2), not replace them.
-- coturn with `use-auth-secret`, the same secret as the relay's
-  `TURN_SECRET`, a small relay port range, and `denied-peer-ip` for private
-  ranges so the TURN server cannot be used to reach the host's network.
+Decide while writing it:
 
-Proven by: `web/tests/e2e.py https://<host>` passes against the deployed
-stack, and a TLS handshake capture (or `openssl s_client -groups
-X25519MLKEM768`) shows the hybrid group selected.
+- **Buckets.** Powers of two from 256 bytes up to the 64 KiB envelope
+  ceiling (`ephemera-wire` `MAX_ENVELOPE`), or Padmé (at most 12% overhead,
+  leaks O(log log n) bits)? Remember the ratchet header and AEAD tag sit
+  outside the padded part.
+- **Decode.** Accept trailing bytes only if they are all zero, so a
+  malformed message is still rejected rather than silently truncated.
+- **Attachments.** Blob ciphertext lengths leak too (`plaintext_len` is
+  inside the descriptor, but the stored object is not padded). Same buckets,
+  or a separate scheme for large files?
+- **Spec first.** PROTOCOL.md §7 gains a padding rule and §11 a conformance
+  item; THREAT-MODEL.md R-5 changes from "no padding" to what is left.
+
+Proven by: a test showing that "ok" and a 200-character message produce
+envelopes of identical length, and that a non-zero padding byte is rejected.
 
 ## Done
 
@@ -37,18 +43,24 @@ X25519MLKEM768`) shows the hybrid group selected.
 5. ~~Relay: WebSocket store-and-forward, one-view blobs~~ `6edbcf6`
 6. ~~Browser client (Rust to WebAssembly), encrypted local storage~~ `28664f8`
 7. ~~Calls: TURN only, SFrame keyed from the ratchet~~ `28664f8`
+8. ~~TLS 1.3 with X25519MLKEM768 in front of the relay; hardened coturn;
+   deployable stack (`deploy/`)~~
 
 ## After that
 
-- **Bucketed padding (O-4, R-5).** Pad `Content` to size buckets before
-  encryption. Cheap, and it closes the most obvious metadata leak after TLS.
+- **Pull and pin the images.** `deploy/stack.yml` and `relay.Dockerfile`
+  have not been built yet (no Docker Hub access where they were written).
+  Build once on a real host and pin every image to its digest.
 - **Header encryption (O-1).** Hides `ratchet_pub` and counters from the
   relay, which also removes the clear-header HNDL exposure noted in
   CRYPTO-INVENTORY.md §5.1.
 - **External review.** Before anyone relies on this, someone who did not
   write it should read PROTOCOL.md §4, §5 and §13 against the code.
-- **Key transparency (R-1)** and the **post-quantum ratchet (O-6, R-6)** are
-  research-sized. Do not start them before the three above.
+- **TURN over TLS** on 443 for callers behind firewalls that block UDP and
+  3478.
+- **Key transparency (R-1)**, **code transparency for the web client (R-9)**
+  and the **post-quantum ratchet (O-6, R-6)** are research-sized. Do not
+  start them before the items above.
 
 ## Notes to self
 
@@ -56,8 +68,13 @@ X25519MLKEM768`) shows the hybrid group selected.
   If you reach for more, what you are writing belongs on the client.
 - The browser build needs `wasm32-unknown-unknown`. Where rustup cannot
   download it, `BUILD_STD=1 web/build.sh` builds std from `rust-src`.
-- The end-to-end test needs a real TURN server. `turnserver` from coturn with
-  `--allow-loopback-peers` works on one machine; see `web/tests/README.md`.
+- The end-to-end test needs a real TURN server. Locally, coturn with
+  `deploy/turnserver.conf` plus `--allowed-peer-ip=127.0.0.1
+  --allow-loopback-peers`; never in production. See `web/tests/README.md`.
+- Against HTTPS, `E2E_INSECURE_TLS=1` accepts Caddy's local CA, and the test
+  fails unless Chromium reports X25519MLKEM768.
+- Compose resolves `${VAR:?}` across the whole file, even for services that
+  are not started. That is why the dev file and `stack.yml` are separate.
 - Chrome needs the receive-side encoded transform attached when the
   transceiver is created. Waiting for `ontrack` is too late on the caller's
   side and the frames bypass the worker. `call.js` attaches at `addTrack`.

@@ -2,7 +2,7 @@
 
 **Project:** `ephemera` (working name)
 **Document status:** Phases 1 to 5 implemented
-**Version:** 0.5
+**Version:** 0.6
 **Last reviewed:** 2026-12-05
 
 ---
@@ -57,7 +57,7 @@ These are assumed true. If any is false, the corresponding guarantees do not hol
 - **TA-2** The platform keystore (WebCrypto non-extractable keys; Android Keystore/StrongBox) protects keys at rest as documented by the platform.
 - **TA-3** The underlying primitives are sound: X25519, Ed25519, HKDF-SHA-256, XChaCha20-Poly1305, ML-KEM-768, AES-GCM. AES-GCM is used only on the client: for local state encryption under a non-extractable WebCrypto key (TA-2) and for SFrame call media (T-15). For session establishment, soundness of *either* X25519 or ML-KEM-768 suffices (T-23).
 - **TA-4** The user can perform an out-of-band verification (safety number comparison) when they need certainty about a peer's identity key.
-- **TA-5** TLS to the relay is defence in depth only. All confidentiality guarantees hold with TLS entirely stripped.
+- **TA-5** For the protocol, TLS to the relay is defence in depth: every guarantee in PROTOCOL.md holds with TLS stripped. TLS is load-bearing in two other places. It hides metadata from network observers (who connects, when, how much), and for the web client it is the only thing authenticating the code the browser runs, so stripping it breaks every guarantee there (T-26).
 
 ---
 
@@ -158,6 +158,7 @@ Listing these is a security control in its own right: a guarantee the UI implies
 | T-19 | Server logs retain routing metadata beyond operational need | No message-level logging; IP logs disabled at the reverse proxy; delivery records deleted on acknowledgement, undelivered envelopes and blobs after 30 days; tokens and blob recipients travel in headers, never URLs |
 | T-20 | Dependency compromise in the supply chain | `cargo-audit` and `cargo-deny` in CI as blocking checks; lockfile committed; SBOM generated per release |
 | T-21 | Username enumeration via registration or lookup timing | Constant-time-ish uniform responses on lookup; per-IP rate limiting; accepted as low severity (A-7) |
+| T-26 | A network attacker modifies the web client in transit and injects script that reads keys or plaintext | TLS 1.3 only, HSTS so browsers refuse plain HTTP after the first visit, and a CSP with no inline script, so injected markup cannot run. X25519MLKEM768 preferred, so recorded handshakes stay confidential (PROTOCOL.md §14.3). Does not cover the operator serving modified code (R-9) |
 
 
 ---
@@ -186,6 +187,7 @@ This feature attracts more overclaiming than any other, so it is specified exact
 | R-6 | No post-quantum post-compromise security. If ADV-8 also steals session state once, it can follow the session past DH-ratchet healing, because healing runs over X25519 | Needs an endpoint compromise *and* a quantum computer; an SPQR-style ratchet is research-grade work | Phase 7 |
 | R-7 | Identity signatures are Ed25519 only, and `IK_sig` has no rotation path, so moving identities to ML-DSA needs a cross-signed rotation flow | Forging needs a quantum computer at the time of attack, so nothing recorded today becomes forgeable | Before NIST's 2030 deprecation date |
 | R-8 | TURN sees call metadata: frame sizes and timing, and for video the first 10 bytes of key frames and 3 of delta frames, which reveal key-frame timing and the resolution | The VP8 depacketizer needs those bytes to find key frames. They are authenticated as SFrame metadata, so TURN can read them but not change them | Revisit with the SFrame RTP payload format |
+| R-9 | The relay operator serves the web client, so a malicious or compelled operator (ADV-3, ADV-7) can give one user a modified client that leaks their keys. TLS cannot help: the operator holds the certificate. Nothing in the browser detects it | Every web-delivered E2EE client has this property. Native apps with reproducible builds, or a code-transparency log the browser checks, close it | With the Android client (R-4) |
 
 ---
 
@@ -230,3 +232,11 @@ Re-open this document when any of the following occur:
   (no key from DTLS or a server) and adds per-direction keys. Caught while
   writing the key schedule, before any call code existed. The same work added
   R-8: VP8 header bytes that must stay readable for RTP.
+- **TA-5, v0.5 → v0.6.** TA-5 said TLS was defence in depth only, and that
+  every confidentiality guarantee held with TLS stripped. That is true of the
+  protocol and false of the web client: the browser fetches its code over the
+  same connection, so without TLS a network attacker replaces the code and
+  every guarantee with it. TA-5 now says where TLS is load-bearing; T-26
+  records the in-transit attack and its mitigations, and R-9 the part no
+  transport can fix, an operator serving modified code. Caught while writing
+  the TLS deployment.

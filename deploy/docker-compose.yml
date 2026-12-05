@@ -1,3 +1,5 @@
+# Development dependencies: Postgres for `cargo test` and `cargo run`, and an
+# optional MinIO. For the deployable service, see stack.yml.
 services:
   postgres:
     image: postgres:16-alpine

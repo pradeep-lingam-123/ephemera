@@ -54,6 +54,33 @@ jobs:
       - name: SFrame worker against RFC 9605 vectors
         run: node --test web/tests/sframe.test.mjs
 
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: tlscheck builds
+        run: go vet deploy/tlscheck/main.go
+      - name: Stack resolves with every value set
+        run: |
+          cp deploy/.env.example deploy/.env
+          sed -i 's/^TURN_SECRET=$/TURN_SECRET=ci-only/; s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=ci-only/' deploy/.env
+          docker compose -f deploy/stack.yml config --quiet
+      - name: Stack refuses to start with an empty TURN secret
+        run: |
+          sed -i 's/^TURN_SECRET=.*/TURN_SECRET=/' deploy/.env
+          if docker compose -f deploy/stack.yml config --quiet; then exit 1; fi
+      - name: Pinned images exist; Caddyfile validates in the real image
+        run: |
+          docker pull coturn/coturn:4.6.3
+          docker run --rm -e EPHEMERA_DOMAIN=localhost -e RELAY_UPSTREAM=relay:8080 \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.3 \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Relay image builds
+        run: docker build -f deploy/relay.Dockerfile -t ephemera-relay:ci .
+
   supply-chain:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,44 @@
+# TLS front for the ephemera relay (THREAT-MODEL.md TA-5).
+#
+# The relay itself speaks plain HTTP on a private network and never listens
+# on a public interface. Caddy terminates TLS, obtains and renews the
+# certificate, and proxies everything, WebSockets included, to the relay.
+#
+# Environment:
+#   EPHEMERA_DOMAIN  public hostname, e.g. chat.example.org. "localhost" gets
+#                    a certificate from Caddy's internal CA, for testing.
+#   RELAY_UPSTREAM   relay address, default relay:8080 (the compose service).
+{
+	servers {
+		# HTTP/3 is off: the hybrid key exchange below is verified for TLS
+		# over TCP only, and one transport is less to reason about.
+		protocols h1 h2
+	}
+}
+
+{$EPHEMERA_DOMAIN} {
+	tls {
+		# TLS 1.3 only. Hybrid groups exist only in 1.3, and 1.3 signs the
+		# whole handshake transcript, so an attacker cannot strip the hybrid
+		# key share from a client that offered it.
+		protocols tls1.3
+		# X25519MLKEM768 first: post-quantum confidentiality for the metadata
+		# TLS protects (who talks to whom, when, how much). Content is already
+		# end-to-end encrypted under PQXDH. X25519 remains for browsers that
+		# do not offer the hybrid group yet.
+		curves x25519mlkem768 x25519
+	}
+
+	header {
+		# Browsers refuse plain HTTP to this host for a year after one visit.
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	# The relay sets the Content Security Policy and the other security
+	# headers on every response (PROTOCOL.md 14.2). They pass through as-is.
+	reverse_proxy {$RELAY_UPSTREAM:relay:8080}
+
+	# No access log on purpose: request lines and client addresses are
+	# exactly the metadata the relay avoids keeping (T-19).
+}

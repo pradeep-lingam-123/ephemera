@@ -1,0 +1,106 @@
+# Deploying ephemera
+
+One host runs everything: Caddy for TLS, the relay with the web client,
+Postgres, and coturn for calls. Not audited; see the status in the top-level
+README before pointing real people at it.
+
+```
+browser ──TLS 1.3, X25519MLKEM768──▶ Caddy :443 ──HTTP──▶ relay :8080 ──▶ Postgres
+   │                                                       (internal network only)
+   └──UDP/TCP 3478, relay ports 49160–49200──▶ coturn (host network)
+```
+
+## Before you start
+
+- **A domain** with an A record pointing at the host. Caddy gets the
+  certificate from Let's Encrypt on first start, which needs ports 80 and
+  443 reachable from the internet.
+- **Firewall**, inbound: 80/tcp, 443/tcp, 3478/udp, 3478/tcp, and
+  49160–49200/udp. Nothing else. Postgres and the relay are never published.
+- **Docker** with the Compose plugin.
+
+## Start
+
+```sh
+cp deploy/.env.example deploy/.env
+# Fill in all four values. Secrets: openssl rand -base64 48
+docker compose -f deploy/stack.yml up -d --build
+```
+
+Compose refuses to start if any value in `.env` is missing or empty. An
+empty TURN secret would let anyone mint TURN credentials, so there are no
+defaults.
+
+The first build compiles the relay and the WebAssembly client and takes a few
+minutes.
+
+## Check it
+
+From any machine with Go 1.24 or later:
+
+```sh
+go run deploy/tlscheck/main.go chat.example.org:443             # hybrid only
+go run deploy/tlscheck/main.go -classical chat.example.org:443  # X25519 fallback
+```
+
+The first offers X25519MLKEM768 and nothing else, so it succeeds only if the
+server negotiates the hybrid group. Against a server without it, it fails
+with `handshake failure`.
+
+Then the full two-browser run, which also asks Chromium which TLS group it
+negotiated and fails unless it is X25519MLKEM768:
+
+```sh
+python3 web/tests/e2e.py https://chat.example.org
+```
+
+## What each piece is configured to do
+
+**Caddy** (`Caddyfile`): TLS 1.3 only, X25519MLKEM768 preferred with X25519
+as the fallback for older browsers, HSTS for a year, no `Server` header, no
+access log. HTTP/3 is off. The relay's own Content Security Policy and other
+headers pass through unchanged. TLS 1.3 signs the handshake transcript, so
+an attacker cannot strip the hybrid key share from a browser that offered it.
+
+**coturn** (`turnserver.conf`): credentials only from the relay's
+`/v1/turn` (HMAC, ten minutes), and refuses to relay to any private,
+loopback, link-local, carrier-grade NAT, documentation or multicast address.
+That includes the cloud metadata address 169.254.169.254, so a credential
+holder cannot use TURN to reach the host's own network. No NAT-discovery
+responses, no version banner, no TCP relays, small per-call quotas.
+
+**Relay** (`relay.Dockerfile`): runs as an unprivileged user, serves only
+the files the browser needs, and stores blobs in a named volume.
+
+## Tested here, and not
+
+The exact `Caddyfile` and `turnserver.conf` were run with Caddy 2.11.3 and
+coturn 4.6.1:
+
+- the browser negotiated TLS 1.3 with X25519MLKEM768 and every end-to-end
+  check passed through Caddy, including a TURN-only call;
+- TLS 1.2 and connections without SNI are refused;
+- coturn refused 10.x, 172.16/12, 192.168/16, 100.64/10, 169.254.169.254
+  and 127.x with 403 Forbidden IP.
+
+The local test needs two coturn flags that must never be used in
+production: `--allowed-peer-ip=127.0.0.1 --allow-loopback-peers`. The
+exception covered 127.0.0.1 and nothing else.
+
+Not tested here: the Docker images themselves. Docker Hub was not reachable
+from the build environment, so `relay.Dockerfile` and the image tags in
+`stack.yml` have not been pulled or built. The commands the Dockerfile runs
+(`cargo build --release --locked`, `web/build.sh`) were run natively. Pull
+once, then pin each image to its digest.
+
+## Things to know
+
+- Both callers relay through the same coturn, so coturn sends media to its
+  own public address. That needs the host to reach its own public IP, which
+  most clouds allow. If calls connect but carry no media, check this first.
+- `deploy/.env` and coturn's command line hold the TURN secret. Anyone with
+  root on the host can read both; anyone with root on the host can also
+  replace the web client, which is the larger problem (THREAT-MODEL.md R-9).
+- Back up the `pgdata` volume. It holds public keys, queued ciphertext and
+  account names, never message content or private keys. Losing it loses
+  undelivered messages and forces everyone to register again.

@@ -3,11 +3,12 @@
 A private, end-to-end encrypted 1:1 messaging service. Text, attachments,
 recorded audio and video, real-time calls, and single-view messages.
 
-**Status: Phases 1 to 5 complete.** Cryptographic core with hybrid
-post-quantum session establishment, relay server, browser client and
-end-to-end encrypted calls, all implemented and tested. Not audited, not
-deployed, and the relay has only ever run on localhost. Do not use this for
-anything real.
+**Status: Phases 1 to 5 complete, deployable.** Cryptographic core with
+hybrid post-quantum session establishment, relay server, browser client and
+end-to-end encrypted calls, all implemented and tested, with a deployment
+stack in `deploy/`: TLS 1.3 with a hybrid post-quantum key exchange in front
+of the relay, and a locked-down TURN server. Not audited, and not yet running
+anywhere public. Do not use this for anything real.
 
 ## Documents
 
@@ -65,6 +66,12 @@ keys travel in clear headers. Session establishment became hybrid PQXDH
 before any deployment, so there was nothing to migrate. The same audit found
 the X3DH buffer reallocating and stranding key material in freed memory.
 
+Deploying showed the threat model overstated TLS. TA-5 called it defence
+in depth only, but a web client downloads its code over that connection, so
+without TLS a network attacker replaces the code and every guarantee with it.
+TA-5 now says where TLS is load-bearing, and R-9 names what no transport can
+fix: the operator who serves the client can serve a modified one.
+
 Calls were specified to derive SFrame keys from the ratchet root. Writing the
 key schedule showed the two parties' root keys advance at different moments,
 so at call time they generally do not share one. Each side now sends a
@@ -78,6 +85,7 @@ per-call secret inside the ratchet instead.
     crates/ephemera-web/    Account and session management, compiled to
                             WebAssembly for the browser.
     server/                 Relay: axum, Postgres, object storage, TURN credentials.
+    deploy/                 Caddy, coturn, Compose stack, relay image, tlscheck.
     web/                    Browser client: HTML, CSS and a thin JavaScript shell.
     docs/                   Normative specifications.
 
@@ -111,9 +119,15 @@ Then open http://127.0.0.1:8080 in two browser profiles. Calls also need a
 TURN server and `TURN_SECRET` / `TURN_URLS` set on the relay; the coturn
 command is in `web/tests/README.md`.
 
+## Deploying
+
+`deploy/stack.yml` runs Caddy (TLS 1.3, X25519MLKEM768 preferred), the relay
+with the web client, Postgres and coturn on one host. `deploy/README.md`
+covers DNS, the firewall, and how to check the hybrid key exchange from
+outside with `deploy/tlscheck`.
+
 ## What is not here yet
 
-TLS and a deployment (next, see `NEXT.md`), message padding, header
-encryption, key transparency, a post-quantum ratchet, multiple devices per
+Message padding (next, see `NEXT.md`), header encryption, key transparency, a post-quantum ratchet, multiple devices per
 account, and native apps. The residual risks these leave open are listed in
 `THREAT-MODEL.md` §10.

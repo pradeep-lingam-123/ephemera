@@ -6,3 +6,5 @@
 node_modules/
 /web/pkg/
 __pycache__/
+.env
+deploy/.env

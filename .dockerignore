@@ -1,0 +1,7 @@
+target/
+.git/
+web/pkg/
+web/tests/__pycache__/
+**/*.key
+deploy/.env
+*.json
