@@ -5,38 +5,43 @@
 
 ## Right now
 
-Retire the curve25519-dalek exception: move to curve25519-dalek 5,
-x25519-dalek 3 and ed25519-dalek 3.
+Encrypt the ratchet header (O-1).
 
-`deny.toml` and `.cargo/audit.toml` both carry RUSTSEC-2026-0620, the
-AVX-512 scalar multiplication bug. It does not affect any build we make
-today (the 4.x backend needs nightly), but an exception in the crate every
-X25519 and Ed25519 operation runs on should not outlive its fix. Stable
-releases exist as of 2026-12-05: curve25519-dalek 5.1.0, x25519-dalek 3.0.0,
-ed25519-dalek 3.0.0.
+Every `RatchetMessage` carries `ratchet_pub`, `pn` and `n` in clear
+(`crates/ephemera-wire/src/lib.rs`, `RatchetMessage`). Two problems follow.
+The relay can link messages into chains and count them, and a recording
+adversary with a future quantum computer gets every ratchet public key
+(CRYPTO-INVENTORY.md §5.1, step 3). With headers encrypted under keys that
+descend from the PQXDH secret, that adversary never sees a ratchet key at
+all, so the classical DH ratchet keeps the hybrid handshake's post-quantum
+protection for as long as the root chain does. That is most of what R-6
+worries about, for a fraction of the cost of a post-quantum ratchet.
 
-Where: the workspace `Cargo.toml` pins all three. Expect API changes in
-`crates/ephemera-core/src/keys.rs` (key generation takes an RNG), `x3dh.rs`
-and `ratchet.rs` (`StaticSecret`, `diffie_hellman`), and the
-`verify_strict` and `is_weak` calls on the relay (`server/src/auth.rs`,
-`routes/accounts.rs`, `routes/keys.rs`). `rand_core` may move a major version with them, and
-`OsRng` with it.
+Reference: the Double Ratchet specification, section 4, "Double Ratchet with
+header encryption": sending and receiving header keys `HKs`, `HKr` and next
+header keys `NHKs`, `NHKr`, with `KDF_RK` producing the next header key
+alongside each new chain key.
 
-Watch for:
+Decide while writing it, spec first (PROTOCOL.md §5, §6.3):
 
-- **Wire compatibility.** Key and signature encodings are standardised and
-  must not change. `crates/ephemera-core/tests/vectors.rs` has RFC 7748
-  vectors for X25519 but none for Ed25519. Add RFC 8032 §7.1 vectors first,
-  on the current version, so the upgrade is checked against them; both sets
-  must then pass unchanged.
-- **Zeroisation.** Check that `StaticSecret` and `SigningKey` still zeroise on
-  drop under the new feature names (T-8).
-- **WebAssembly.** The browser build uses getrandom's `js` feature; a new
-  `rand_core` may need getrandom 0.3 and its `wasm_js` backend instead.
+- **Initial header keys.** Derive them from the PQXDH secret with new HKDF
+  `info` labels, one per direction, so the first message's header is already
+  protected.
+- **Header AEAD and nonce.** XChaCha20-Poly1305 with a random 24-byte nonce
+  adds 40 bytes per message. A fixed overhead, so padding (§7.3) still gives
+  equal envelope lengths per bucket, but recheck the 64 KiB ceiling test.
+- **Trial decryption is a DoS surface.** The receiver tries skipped header
+  keys, then `HKr`, then `NHKr`. Bound the attempts, and keep T-22: a forged
+  header must leave all state unchanged.
+- **Version bumps.** Wire `VERSION` 0x02 → 0x03, and `STATE_VERSION` 1 → 2 in
+  `persist.rs`, since sessions gain header keys. Nothing is deployed, so no
+  migration path is needed; say so in the spec.
 
-Proven by: `cargo deny check` and `cargo audit` pass with RUSTSEC-2026-0620
-removed from both files, all 93 Rust tests and the browser end-to-end run
-pass, and `Cargo.lock` holds no curve25519-dalek 4.x.
+Proven by: conformance tests that a header reveals nothing (two messages
+with equal counters encrypt to different header bytes; the relay-side
+decoder finds no 32-byte ratchet key), that out-of-order delivery across
+ratchet steps still decrypts, and that a forged header changes no state; then
+the browser end-to-end run.
 
 ## Needs you (GitHub settings and a server, not code)
 
@@ -61,13 +66,12 @@ pass, and `Cargo.lock` holds no curve25519-dalek 4.x.
    deployable stack (`deploy/`)~~ `3f5034f`
 9. ~~Supply chain: advisories patched, CI green~~ `10e8dd2`
 10. ~~Padding: power-of-two buckets for messages, Padmé for attachments
-    (O-4)~~
+    (O-4)~~ `96d5896`
+11. ~~RFC 8032 vectors, then curve25519-dalek 5, x25519-dalek 3,
+    ed25519-dalek 3; last advisory exception for dalek retired~~
 
 ## After that
 
-- **Header encryption (O-1).** Hides `ratchet_pub` and counters from the
-  relay, which also removes the clear-header HNDL exposure noted in
-  CRYPTO-INVENTORY.md §5.1.
 - **External review.** Before anyone relies on this, someone who did not
   write it should read PROTOCOL.md §4, §5, §7.3 and §13 against the code.
 - **TURN over TLS** on 443 for callers behind firewalls that block UDP and
@@ -97,3 +101,6 @@ pass, and `Cargo.lock` holds no curve25519-dalek 4.x.
 - Padding is in `Content::encode`, so it cannot be forgotten by a caller,
   and `encode` runs before `session.encrypt`, so an oversized message fails
   without moving the ratchet. Keep that order.
+- Keys are generated through `keys::random32` / `random_x25519`, never the
+  dalek crates' `generate` / `random_from_rng`. Those take dalek's own
+  `rand_core` version, which is what made the dalek 5 upgrade touch our RNG.

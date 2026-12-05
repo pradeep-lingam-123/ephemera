@@ -10,7 +10,6 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ed25519_dalek::VerifyingKey;
 use ephemera_wire::RatchetMessage;
-use rand_core::OsRng;
 use std::collections::HashMap;
 use web_time::{SystemTime, UNIX_EPOCH};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -104,7 +103,7 @@ impl SessionState {
         peer_identity: VerifyingKey,
         peer_spk: PublicKey,
     ) -> Result<Self> {
-        let ratchet_priv = StaticSecret::random_from_rng(OsRng);
+        let ratchet_priv = crate::keys::random_x25519();
         let dh_out = agree(&ratchet_priv, &peer_spk)?;
         let (rk, ck_send) = kdf_rk(&rk, &dh_out);
         Ok(SessionState {
@@ -282,7 +281,7 @@ impl SessionState {
             let dh_recv = agree(priv_key, &incoming)?;
             let (rk1, ck_recv) = kdf_rk(&self.rk, &dh_recv);
 
-            let new_priv = StaticSecret::random_from_rng(OsRng);
+            let new_priv = crate::keys::random_x25519();
             let dh_send = agree(&new_priv, &incoming)?;
             let (rk2, ck_send) = kdf_rk(&rk1, &dh_send);
 

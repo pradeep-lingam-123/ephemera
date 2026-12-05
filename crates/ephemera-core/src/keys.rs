@@ -8,11 +8,31 @@
 //! (PROTOCOL.md 3.3), so session establishment is hybrid post-quantum.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::kem::{self, KemPublicKey, KemSecretKey};
+
+/// 32 bytes from the OS random source, wiped when dropped.
+///
+/// All key generation goes through here rather than the dalek crates'
+/// `random_from_rng` / `generate`, which take whatever `rand_core` version
+/// that dalek release was built against. Building a key from 32 random bytes
+/// is exactly what those functions do internally (X25519 clamps at use;
+/// an Ed25519 secret key is a 32-byte seed), so the keys are identical in
+/// distribution and our RNG stays independent of dalek's.
+pub(crate) fn random32() -> Zeroizing<[u8; 32]> {
+    let mut b = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(b.as_mut());
+    b
+}
+
+/// A fresh X25519 secret.
+pub(crate) fn random_x25519() -> StaticSecret {
+    StaticSecret::from(*random32())
+}
 
 /// Domain separation for the identity-DH binding signature.
 pub const CTX_IKDH: &[u8] = b"ephemera_ikdh_v1";
@@ -77,8 +97,8 @@ impl IdentityKeyPair {
     /// Generate a fresh identity from the OS random source.
     pub fn generate() -> Self {
         IdentityKeyPair {
-            sign: SigningKey::generate(&mut OsRng),
-            dh: StaticSecret::random_from_rng(OsRng),
+            sign: SigningKey::from_bytes(&random32()),
+            dh: random_x25519(),
         }
     }
 
@@ -170,7 +190,7 @@ pub struct SignedPreKey {
 impl SignedPreKey {
     /// Generate and sign a new signed prekey.
     pub fn generate(id: u32, identity: &IdentityKeyPair) -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let secret = random_x25519();
         let public = PublicKey::from(&secret);
         let signature = identity.sign_prekey(id, &public);
         SignedPreKey {
@@ -200,7 +220,7 @@ impl OneTimePreKey {
         (0..count)
             .map(|i| OneTimePreKey {
                 id: start_id + i,
-                secret: StaticSecret::random_from_rng(OsRng),
+                secret: random_x25519(),
             })
             .collect()
     }

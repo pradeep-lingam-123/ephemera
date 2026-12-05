@@ -563,6 +563,8 @@ The relay validates only what routing needs: base64, the 64 KiB ceiling (§6.4) 
 
 1. **HKDF** — RFC 5869 vectors.
 2. **X25519** — RFC 7748 §6.1 vectors.
+   - 2c. **Ed25519** — RFC 8032 §7.1 vectors (TEST 1, 2, 3 and SHA(abc)): public key from secret, deterministic signature equal to the published one, strict verification.
+   - 2d. **Ed25519 strictness** (§1.2) — a non-canonical `S` (S + L) MUST be rejected, the identity point MUST be flagged as weak, and the trivial signature (R = identity, S = 0) under it MUST fail strict verification. These are the edge cases where implementations differ, so they are pinned rather than assumed to survive an upgrade.
 3. **X3DH** — fixed keypairs, four-DH and three-DH variants, asserting both parties derive identical `SK`.
 4. **Ratchet, in order** — 100 messages each direction, alternating.
 5. **Ratchet, out of order** — deliver 1..50 in reverse; all MUST decrypt.

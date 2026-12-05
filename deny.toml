@@ -9,12 +9,6 @@ yanked = "deny"
 # Every exception names the advisory, why it does not apply, and when to
 # remove it. Reviewed 2026-12-05.
 ignore = [
-    # curve25519-dalek AVX-512 scalar multiplication bug. In 4.x the AVX-512
-    # backend is only compiled on a nightly toolchain and selected at runtime
-    # on AVX-512 IFMA CPUs. Native builds use stable (CI, relay.Dockerfile),
-    # and wasm32 has no AVX-512. The fix is in 5.x, which needs
-    # x25519-dalek 3 and ed25519-dalek 3: remove this when they are adopted.
-    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend not compiled: stable toolchain and wasm32 only" },
     # chrono is unmaintained, with no known vulnerability. sqlx and
     # object_store both depend on it, so dropping our direct use would not
     # remove it. Remove when they move off it.

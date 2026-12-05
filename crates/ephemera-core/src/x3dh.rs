@@ -17,7 +17,6 @@ use std::collections::{HashSet, VecDeque};
 
 use ed25519_dalek::VerifyingKey;
 use hkdf::Hkdf;
-use rand_core::OsRng;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
@@ -103,7 +102,7 @@ pub fn initiate(
     bundle: &PreKeyBundle,
 ) -> Result<(RootKey, InitialMessage)> {
     bundle.verify()?;
-    let ek_a = StaticSecret::random_from_rng(OsRng);
+    let ek_a = crate::keys::random_x25519();
 
     let mut ikm = ikm_buffer();
     ikm.extend_from_slice(&agree(&identity.dh, &bundle.spk_pub)?[..]);

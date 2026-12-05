@@ -102,12 +102,13 @@ Requires a current stable Rust toolchain and Postgres 16 for the relay tests
     DATABASE_URL=postgres://ephemera:devonly@127.0.0.1:5432/ephemera cargo test --workspace
     node --test web/tests/sframe.test.mjs
 
-93 Rust tests pass: RFC 5869, RFC 7748 and RFC 9605 vectors, an ML-KEM-768
-cross-check against a second implementation, wire-format round trips and
-rejections, tests for all twenty-one conformance items in `PROTOCOL.md`
-§11, and relay integration tests against a real database (including ten
-concurrent fetches of a one-view blob, exactly one of which succeeds). Three
-Node tests check the browser's SFrame worker against the same RFC vector.
+95 Rust tests pass: RFC 5869, RFC 7748, RFC 8032 and RFC 9605 vectors,
+an ML-KEM-768 cross-check against a second implementation, wire-format round
+trips and rejections, tests for all twenty-one conformance items in
+`PROTOCOL.md` §11, and relay integration tests against a real database
+(including ten concurrent fetches of a one-view blob, exactly one of which
+succeeds). Three Node tests check the browser's SFrame worker against the
+same RFC vector.
 
 `web/tests/e2e.py` drives two browsers through a real relay and TURN server:
 first contact over PQXDH, receipts, padding (a two-letter reply and a
