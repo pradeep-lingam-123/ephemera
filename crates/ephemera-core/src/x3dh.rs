@@ -1,18 +1,16 @@
 //! X3DH key agreement — PROTOCOL.md section 4.
 //!
-//! # Status: not implemented
-//!
-//! This is Phase 1 work and deliberately left as `todo!()`. The type signatures,
-//! the constants, and the associated-data derivation are provided; the four
-//! Diffie-Hellman operations and the HKDF call are yours.
-//!
-//! Conformance test 3 in `tests/conformance.rs` is the definition of done.
+//! Every Diffie-Hellman output is held in a [`Zeroizing`] wrapper and wiped
+//! when it goes out of scope, and the concatenation buffer is allocated once
+//! at its maximum size so it never reallocates. A reallocation frees the old
+//! buffer without wiping it, which would leave partial key material in freed
+//! heap memory (T-8, CRYPTO-INVENTORY.md F-1).
 use ed25519_dalek::VerifyingKey;
 use hkdf::Hkdf;
 use rand_core::OsRng;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
 use crate::kdf::{RootKey, INFO_X3DH};
@@ -53,54 +51,55 @@ pub fn check_dh(out: &[u8; 32]) -> Result<()> {
     Ok(())
 }
 
+/// Largest possible `dh_concat`: `F || DH1 || DH2 || DH3 || DH4`.
+pub const DH_CONCAT_MAX: usize = 32 * 5;
+
 /// Derive `SK` from the concatenated DH outputs.
 ///
-/// Provided because it is mechanical; `dh_concat` must already contain
-/// `F_PREFIX || DH1 || DH2 || DH3 [|| DH4]`.
-pub fn derive_sk(dh_concat: &mut Vec<u8>) -> RootKey {
+/// `dh_concat` must already contain `F_PREFIX || DH1 || DH2 || DH3 [|| DH4]`.
+/// The caller owns the buffer and is responsible for wiping it, which
+/// [`Zeroizing`] does on drop.
+pub fn derive_sk(dh_concat: &[u8]) -> RootKey {
     let hk = Hkdf::<Sha256>::new(Some(&[0u8; 32]), dh_concat);
     let mut sk = [0u8; 32];
     hk.expand(INFO_X3DH, &mut sk)
         .expect("32 bytes is a valid HKDF-SHA256 output length");
-    dh_concat.zeroize();
-    RootKey(sk)
+    let root = RootKey(sk);
+    sk.zeroize();
+    root
+}
+
+/// A pre-sized, self-wiping buffer for the DH concatenation.
+fn concat_buffer() -> Zeroizing<Vec<u8>> {
+    let mut buf = Zeroizing::new(Vec::with_capacity(DH_CONCAT_MAX));
+    buf.extend_from_slice(&F_PREFIX);
+    buf
 }
 
 /// Initiator side of X3DH.
 ///
-/// # Implementation checklist
-///
-/// 1. `bundle.verify()?` — never skip, this is T-4.
-/// 2. Generate an ephemeral `EK_A`.
-/// 3. `DH1 = X25519(IK_dh_A, SPK_B)`
-/// 4. `DH2 = X25519(EK_A, IK_dh_B)`
-/// 5. `DH3 = X25519(EK_A, SPK_B)`
-/// 6. `DH4 = X25519(EK_A, OPK_B)` — omit entirely if there is no OPK
-/// 7. `check_dh` each output.
-/// 8. Concatenate behind `F_PREFIX`, call `derive_sk`.
-/// 9. Zeroise every DH output.
-
+/// Verifies the bundle first (T-4), then computes DH1 to DH3, and DH4 when
+/// the bundle carries a one-time prekey.
 pub fn initiate(
     identity: &IdentityKeyPair,
     bundle: &PreKeyBundle,
 ) -> Result<(RootKey, InitialMessage)> {
     bundle.verify()?;
     let ek_a = StaticSecret::random_from_rng(OsRng);
-    let dh1 = agree(&identity.dh, &bundle.spk_pub)?;
-    let dh2 = agree(&ek_a, &bundle.identity.dh)?;
-    let dh3 = agree(&ek_a, &bundle.spk_pub)?;
-    let mut dh_concat = Vec::new();
-    dh_concat.extend_from_slice(&F_PREFIX);
-    dh_concat.extend_from_slice(&dh1);
-    dh_concat.extend_from_slice(&dh2);
-    dh_concat.extend_from_slice(&dh3);
 
+    let mut dh_concat = concat_buffer();
+    dh_concat.extend_from_slice(&agree(&identity.dh, &bundle.spk_pub)?[..]);
+    dh_concat.extend_from_slice(&agree(&ek_a, &bundle.identity.dh)?[..]);
+    dh_concat.extend_from_slice(&agree(&ek_a, &bundle.spk_pub)?[..]);
     if let Some(opk) = &bundle.opk_pub {
-        let dh4 = agree(&ek_a, opk)?;
-        dh_concat.extend_from_slice(&dh4);
+        dh_concat.extend_from_slice(&agree(&ek_a, opk)?[..]);
     }
+    debug_assert!(
+        dh_concat.capacity() == DH_CONCAT_MAX,
+        "buffer must not reallocate"
+    );
 
-    let sk = derive_sk(&mut dh_concat);
+    let sk = derive_sk(&dh_concat);
 
     Ok((
         sk,
@@ -114,10 +113,9 @@ pub fn initiate(
 
 /// Responder side of X3DH.
 ///
-/// Must reproduce the same DH values from the private counterparts, in the same
-/// order. Before deriving, check replay conditions per PROTOCOL.md 4.2:
-/// the one-time prekey must not already be consumed, and `ek_a` must be unseen.
-
+/// Reproduces the same DH values from the private counterparts, in the same
+/// order. Replay checks on `opk_id` and `ek_a` (PROTOCOL.md 4.2) are the
+/// caller's job, because they need persistent state this crate does not hold.
 pub fn respond(
     identity: &IdentityKeyPair,
     spk: &SignedPreKey,
@@ -125,28 +123,28 @@ pub fn respond(
     initiator_ik_dh: &PublicKey,
     initial: &InitialMessage,
 ) -> Result<RootKey> {
-    let dh1 = agree(&spk.secret, initiator_ik_dh)?;
-    let dh2 = agree(&identity.dh, &initial.ek_a)?;
-    let dh3 = agree(&spk.secret, &initial.ek_a)?;
-    let mut dh_concat = Vec::new();
-    dh_concat.extend_from_slice(&F_PREFIX);
-    dh_concat.extend_from_slice(&dh1);
-    dh_concat.extend_from_slice(&dh2);
-    dh_concat.extend_from_slice(&dh3);
+    let mut dh_concat = concat_buffer();
+    dh_concat.extend_from_slice(&agree(&spk.secret, initiator_ik_dh)?[..]);
+    dh_concat.extend_from_slice(&agree(&identity.dh, &initial.ek_a)?[..]);
+    dh_concat.extend_from_slice(&agree(&spk.secret, &initial.ek_a)?[..]);
     if let Some(opk) = opk {
-        let dh4 = agree(&opk.secret, &initial.ek_a)?;
-        dh_concat.extend_from_slice(&dh4);
+        dh_concat.extend_from_slice(&agree(&opk.secret, &initial.ek_a)?[..]);
     }
+    debug_assert!(
+        dh_concat.capacity() == DH_CONCAT_MAX,
+        "buffer must not reallocate"
+    );
 
-    let sk = derive_sk(&mut dh_concat);
-
-    Ok(sk)
+    Ok(derive_sk(&dh_concat))
 }
 
-/// Helper retained for the implementation: performs one agreement and checks it.
-pub fn agree(secret: &StaticSecret, public: &PublicKey) -> Result<[u8; 32]> {
+/// Perform one X25519 agreement and reject the all-zero output.
+///
+/// The result is wiped when dropped. `x25519-dalek` already zeroises its own
+/// `SharedSecret`, so the only copy left is the one returned here.
+pub fn agree(secret: &StaticSecret, public: &PublicKey) -> Result<Zeroizing<[u8; 32]>> {
     let shared = secret.diffie_hellman(public);
-    let out = *shared.as_bytes();
+    let out = Zeroizing::new(*shared.as_bytes());
     check_dh(&out)?;
     Ok(out)
 }

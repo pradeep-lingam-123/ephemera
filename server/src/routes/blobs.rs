@@ -22,7 +22,10 @@ pub struct UploadResponse {
 /// the MIME type, or the content encryption key — all three live inside the
 /// attachment descriptor in the ratcheted envelope (7.1).
 #[allow(unused_variables)]
-pub async fn upload(State(state): State<AppState>, body: axum::body::Bytes) -> ApiResult<Json<UploadResponse>> {
+pub async fn upload(
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<UploadResponse>> {
     todo!("Phase 2: PROTOCOL.md 7.1")
 }
 

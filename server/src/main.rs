@@ -1,32 +1,10 @@
-//! ephemera relay.
-//!
-//! A store-and-forward queue for ciphertext it cannot read. See
-//! `docs/THREAT-MODEL.md` §2 for what this component is and is not trusted
-//! with — the short version is that a full compromise of this process and its
-//! database discloses metadata, and no message content whatsoever.
+//! ephemera relay binary. All logic lives in the library crate.
 
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
-mod auth;
-mod config;
-mod error;
-mod routes;
-
-use axum::routing::{get, post};
-use axum::Router;
+use ephemera_server::config::Config;
+use ephemera_server::{app, sweep, AppState};
 use sqlx::postgres::PgPoolOptions;
-use tower_http::limit::RequestBodyLimitLayer;
-use tower_http::trace::TraceLayer;
-
-use config::Config;
-
-/// Shared handler state.
-#[derive(Clone)]
-pub struct AppState {
-    /// Postgres connection pool.
-    pub db: sqlx::PgPool,
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -48,29 +26,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("migrations applied");
 
     let state = AppState { db };
-
-    let app = Router::new()
-        .route("/health/live", get(routes::health::live))
-        .route("/health/ready", get(routes::health::ready))
-        .route("/v1/auth/challenge", post(routes::auth::challenge))
-        .route("/v1/auth/verify", post(routes::auth::verify))
-        .route("/v1/accounts", post(routes::accounts::register))
-        .route("/v1/keys/prekeys", post(routes::keys::publish))
-        .route("/v1/keys/count", get(routes::keys::count))
-        .route("/v1/keys/:username", get(routes::keys::bundle))
-        .route("/v1/blobs", post(routes::blobs::upload))
-        .route("/v1/blobs/:blob_id", get(routes::blobs::fetch))
-        .route("/v1/ws", get(routes::ws::handler))
-        .layer(RequestBodyLimitLayer::new(cfg.max_body))
-        // TraceLayer logs method, path, and status. It MUST NOT be configured
-        // to log bodies or headers — that would defeat T-19 in one line.
-        .layer(TraceLayer::new_for_http())
-        .with_state(state);
+    sweep::spawn(state.clone());
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!(bind = %cfg.bind, "relay listening");
 
-    axum::serve(listener, app)
+    axum::serve(listener, app(state, cfg.max_body))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 

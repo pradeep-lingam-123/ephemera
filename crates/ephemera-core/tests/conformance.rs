@@ -1,17 +1,13 @@
-//! Conformance tests 3 through 10 — PROTOCOL.md section 11.
+//! Conformance tests 3 to 12 — PROTOCOL.md section 11.
 //!
-//! # These are supposed to fail right now
-//!
-//! Every test here exercises code that is still `todo!()`. They are the
-//! specification of Phase 1, expressed as executable checks. Work through them
-//! roughly in order; tests 5 to 9 are where ratchet implementations actually
-//! break, so do not leave them until last.
+//! These are the specification expressed as executable checks. Tests 5 to 9
+//! and 11 to 12 are where ratchet implementations actually break.
 //!
 //! Run just these with:
 //!     cargo test --test conformance
 
 use ephemera_core::keys::{IdentityKeyPair, OneTimePreKey, PreKeyBundle, SignedPreKey, OPK_NONE};
-use ephemera_core::ratchet::{SessionState, MAX_SKIP};
+use ephemera_core::ratchet::{SessionState, MAX_SKIP, MAX_STORED_SKIPPED};
 use ephemera_core::x3dh;
 
 /// Two parties with everything needed to establish a session.
@@ -254,4 +250,42 @@ fn t11_forged_message_leaves_state_untouched() {
     assert_eq!(b.rk.0, rk_before);
     assert_eq!(b.n_recv, n_before);
     assert_eq!(b.skipped.len(), skipped_before);
+}
+
+/// Test 12 — the skipped-key map never exceeds `MAX_STORED_SKIPPED`, however
+/// many large skips and ratchet steps pile up (T-6).
+///
+/// Each round Alice sends a full chain of `MAX_SKIP` messages and Bob only
+/// receives the last, so Bob stores 999 skipped keys per round. Three rounds
+/// would hold 2,997 without the ceiling.
+#[test]
+fn t12_skipped_map_ceiling() {
+    let p = Pair::new();
+    let (mut a, mut b) = p.establish(true);
+    let first = a.encrypt(b"open").expect("encrypt");
+    b.decrypt(&first).expect("decrypt");
+
+    for round in 0..3 {
+        let mut last = None;
+        for _ in 0..MAX_SKIP {
+            last = Some(a.encrypt(b"skipped").expect("encrypt"));
+        }
+        b.decrypt(&last.expect("at least one message"))
+            .expect("last message of the chain decrypts");
+        assert!(
+            b.skipped.len() <= MAX_STORED_SKIPPED,
+            "round {round}: {} stored keys exceeds the ceiling",
+            b.skipped.len()
+        );
+
+        // Bob replies, so Alice's next messages start a new ratchet chain.
+        let reply = b.encrypt(b"ack").expect("encrypt");
+        a.decrypt(&reply).expect("decrypt");
+    }
+
+    assert_eq!(
+        b.skipped.len(),
+        MAX_STORED_SKIPPED,
+        "the map fills to the ceiling and evicts beyond it"
+    );
 }

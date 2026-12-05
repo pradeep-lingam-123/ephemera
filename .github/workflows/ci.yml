@@ -1,0 +1,50 @@
+# Blocking checks for every push and pull request (THREAT-MODEL.md T-20).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ephemera
+          POSTGRES_PASSWORD: devonly
+          POSTGRES_DB: ephemera
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ephemera"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgres://ephemera:devonly@127.0.0.1:5432/ephemera
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo-deny (advisories, licences, bans, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2
+      - name: cargo-audit
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit

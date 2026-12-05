@@ -417,7 +417,6 @@ dependencies = [
  "hmac",
  "rand_core",
  "sha2",
- "subtle",
  "thiserror 1.0.69",
  "x25519-dalek",
  "zeroize",

@@ -1,13 +1,11 @@
 //! Double Ratchet session state and message processing — PROTOCOL.md section 5.
 //!
-//! # Status: not implemented
-//!
-//! State layout and limits are given; `encrypt` and `decrypt` are Phase 1 work.
-//! Conformance tests 4 through 10 are the definition of done, and tests 5 to 9
-//! are where ratchet implementations actually break — write them first.
+//! Every DH ratchet output goes through [`crate::x3dh::agree`], so a peer's
+//! low-order ratchet key is rejected the same way as in X3DH.
 
 use crate::error::{Error, Result};
 use crate::kdf::{expand_message_key, kdf_ck, kdf_rk, ChainKey, MessageKey, RootKey};
+use crate::x3dh::agree;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ed25519_dalek::VerifyingKey;
@@ -90,8 +88,8 @@ impl SessionState {
         peer_spk: PublicKey,
     ) -> Result<Self> {
         let ratchet_priv = StaticSecret::random_from_rng(OsRng);
-        let dh_out = ratchet_priv.diffie_hellman(&peer_spk);
-        let (rk, ck_send) = kdf_rk(&rk, dh_out.as_bytes());
+        let dh_out = agree(&ratchet_priv, &peer_spk)?;
+        let (rk, ck_send) = kdf_rk(&rk, &dh_out);
         Ok(SessionState {
             ad_ident,
             peer_identity,
@@ -137,15 +135,8 @@ impl SessionState {
     }
     /// Encrypt one message, advancing the sending chain.
     ///
-    /// # Implementation checklist
-    ///
-    /// 1. Refuse if `phase == IdentityChanged`.
-    /// 2. `kdf_ck` the sending chain to get `(CK', MK)`.
-    /// 3. `expand_message_key(&MK)` for the AEAD key and nonce.
-    /// 4. Build the header, compute AD as `ad_prefix() || ad_ident` (6.3).
-    /// 5. Seal with XChaCha20-Poly1305.
-    /// 6. Increment `n_send`, zeroise `MK`.
-
+    /// Refuses while the peer's identity is unverified after a change (T-1).
+    /// The message key is wiped when it drops at the end of this call.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<RatchetMessage> {
         if self.phase == SessionPhase::IdentityChanged {
             return Err(Error::IdentityChanged);
@@ -270,12 +261,12 @@ impl SessionState {
             self.n_recv = 0;
 
             let priv_key = self.ratchet_priv.as_ref().ok_or(Error::NotEstablished)?;
-            let dh_recv = priv_key.diffie_hellman(&incoming);
-            let (rk1, ck_recv) = kdf_rk(&self.rk, dh_recv.as_bytes());
+            let dh_recv = agree(priv_key, &incoming)?;
+            let (rk1, ck_recv) = kdf_rk(&self.rk, &dh_recv);
 
             let new_priv = StaticSecret::random_from_rng(OsRng);
-            let dh_send = new_priv.diffie_hellman(&incoming);
-            let (rk2, ck_send) = kdf_rk(&rk1, dh_send.as_bytes());
+            let dh_send = agree(&new_priv, &incoming)?;
+            let (rk2, ck_send) = kdf_rk(&rk1, &dh_send);
 
             self.rk = rk2;
             self.ratchet_pub = PublicKey::from(&new_priv);

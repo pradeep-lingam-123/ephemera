@@ -30,7 +30,11 @@ Each identity consists of **two** keys: an Ed25519 signing key `IK_sig` and an X
 
 Cost: 32 additional bytes per identity, and the binding signature is a step that MUST NOT be skipped. Benefit: no bespoke primitive anywhere in the system.
 
-### 1.2 Encoding conventions
+### 1.2 Signature verification
+
+Every Ed25519 verification MUST be strict: small-order ("weak") public keys and non-canonical signatures are rejected (`verify_strict` in `ed25519-dalek`). A weak public key can yield a signature that verifies for almost any message. Every key a client verifies arrives from the untrusted relay, and the relay rejects weak keys at registration.
+
+### 1.3 Encoding conventions
 
 - All integers are **big-endian**.
 - All public keys are 32 bytes; Ed25519 signatures are 64 bytes.
@@ -69,6 +73,8 @@ RegistrationBundle
   username     : UTF-8, 3..=32 bytes, NFC-normalised, [a-z0-9_.-]
 ```
 
+The usernames `count` and `prekeys` are reserved, because they collide with the static routes `/v1/keys/count` and `/v1/keys/prekeys` (§10). The server MUST reject them at registration.
+
 The server MUST verify `ik_dh_sig` at registration and reject on failure. This is a courtesy check only; clients MUST NOT rely on it (T-1 — the server is untrusted).
 
 ### 3.2 Prekey bundle
@@ -81,6 +87,8 @@ PreKeyBundle
   opk_id       : u32        0xFFFFFFFF signals "none available"
   opk_pub      : [u8; 32]   all-zero when opk_id == 0xFFFFFFFF
 ```
+
+In the JSON API (§10) the absence of a one-time prekey is `opk_id = 4294967295` with `opk_pub` set to `null`. Clients MUST treat a `null` `opk_pub` and the sentinel `opk_id` as the same condition, and MUST reject a bundle where only one of the two indicates absence.
 
 Client behaviour:
 
@@ -115,7 +123,7 @@ SK = HKDF-SHA-256(
      )
 ```
 
-All DH outputs and `SK` MUST be zeroised immediately after `SK` is derived (T-8). Implementations MUST check each X25519 output for the all-zero result and abort if found.
+All DH outputs and `SK` MUST be zeroised immediately after `SK` is derived (T-8). The buffer holding the concatenation MUST be allocated at its maximum size before the first output is written: a growable buffer that reallocates frees its old storage without wiping it, leaving partial key material in freed memory. Implementations MUST check each X25519 output for the all-zero result and abort if found. The same check applies to every DH ratchet step (§5).
 
 ### 4.1 Associated data
 
@@ -400,7 +408,7 @@ The relay stores and forwards. It performs no cryptographic operation on user co
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/v1/accounts` | Register; publishes `RegistrationBundle` |
-| `PUT` | `/v1/keys/prekeys` | Upload SPK and a batch of OPKs |
+| `POST` | `/v1/keys/prekeys` | Upload SPK and a batch of OPKs |
 | `GET` | `/v1/keys/{username}` | Fetch a `PreKeyBundle`; consumes one OPK |
 | `GET` | `/v1/keys/count` | Remaining OPK count, drives replenishment |
 | `WS` | `/v1/ws` | Bidirectional envelope stream |
@@ -409,7 +417,13 @@ The relay stores and forwards. It performs no cryptographic operation on user co
 
 ### 10.1 Authentication
 
-Authentication is a signature over a server-issued challenge using `IK_sig`.
+Authentication is a signature over a server-issued challenge using `IK_sig`:
+
+```
+auth_sig = Ed25519(IK_sig, "ephemera_auth_v1" || nonce)
+```
+
+`nonce` is 32 random bytes. The context string is distinct from every other in this specification, so a signature harvested here can never be replayed as an identity binding or a prekey signature.
 The nonce is valid for 60 seconds and is consumed on lookup, not on success:
 a nonce that has been presented once is gone whether or not the signature
 verified. The server issues a challenge for any well-formed username, whether
@@ -461,7 +475,7 @@ impersonation beyond the token lifetime or decryption at any point (ADV-7).
 9. **Header tamper** — flipping any bit in `pn`, `n`, or `ratchet_pub` MUST fail the AEAD.
 10. **Cross-session** — a valid envelope from session A MUST fail against session B.
 11. **Atomicity under forgery** — a message with a valid header, an advanced `n`, and a forged ciphertext MUST error and leave `rk`, `n_recv`, and the skipped-key map unchanged.
-12. **Map ceiling** *(not yet implemented)* — the skipped-key map MUST NOT exceed `MAX_STORED_SKIPPED` across repeated large skips and ratchet steps.
+12. **Map ceiling** — the skipped-key map MUST NOT exceed `MAX_STORED_SKIPPED` across repeated large skips and ratchet steps.
 
 Tests 4–6 SHOULD additionally be expressed as `proptest` properties over randomised delivery orderings.
 

@@ -1,4 +1,6 @@
 /target
 **/*.rs.bk
 *.key
-*.json
+# dev payloads written by examples/mint.rs at the repo root
+/*.json
+node_modules/

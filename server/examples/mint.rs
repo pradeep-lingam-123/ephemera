@@ -1,6 +1,11 @@
 //! Generate a registration payload and persist the identity for later signing.
 //!
 //! Usage: cargo run -q -p ephemera-server --example mint -- alice
+//!
+//! DEV TOOLING ONLY. This writes both identity private keys to disk as
+//! plaintext base64, which contradicts TA-2 (keys at rest are protected by the
+//! platform keystore). `*.key` is gitignored. Nothing that ships may do this
+//! (CRYPTO-INVENTORY.md F-8).
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;

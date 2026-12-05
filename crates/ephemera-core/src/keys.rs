@@ -4,7 +4,7 @@
 //! X25519 for agreement, bound by a self-signature. See 1.1 for why this
 //! differs from Signal's single-key XEdDSA approach.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand_core::OsRng;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -72,13 +72,20 @@ impl IdentityKeyPair {
 impl IdentityPublic {
     /// Verify that `dh` is genuinely bound to `sign`.
     ///
+    /// Uses `verify_strict`, which rejects small-order ("weak") public keys
+    /// and non-canonical signatures. A weak key can produce a signature that
+    /// verifies for almost any message, and every key checked here arrives
+    /// from the untrusted relay (CRYPTO-INVENTORY.md F-2).
+    ///
     /// Clients MUST call this before using `dh` in any agreement. Skipping it
     /// hands a malicious relay a substitution attack (T-1).
     pub fn verify_binding(&self, sig: &Signature) -> Result<()> {
         let mut msg = Vec::with_capacity(CTX_IKDH.len() + 32);
         msg.extend_from_slice(CTX_IKDH);
         msg.extend_from_slice(self.dh.as_bytes());
-        self.sign.verify(&msg, sig).map_err(|_| Error::BadSignature)
+        self.sign
+            .verify_strict(&msg, sig)
+            .map_err(|_| Error::BadSignature)
     }
 
     /// Verify a signed prekey against this identity (T-4).
@@ -87,7 +94,9 @@ impl IdentityPublic {
         msg.extend_from_slice(CTX_SPK);
         msg.extend_from_slice(&id.to_be_bytes());
         msg.extend_from_slice(prekey.as_bytes());
-        self.sign.verify(&msg, sig).map_err(|_| Error::BadSignature)
+        self.sign
+            .verify_strict(&msg, sig)
+            .map_err(|_| Error::BadSignature)
     }
 }
 
