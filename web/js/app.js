@@ -258,6 +258,7 @@ function reportError(peer, e) {
     http_404: 'No such user, or they have not published keys yet.',
     offline: 'Not connected to the relay. Try again in a moment.',
     rate_limited: 'Slow down: the relay is rate-limiting you.',
+    too_large: 'Too long for one message (over 32 KB). Send it as a file instead.',
   }[code] || `Could not send (${code}).`;
   addSystem(peer, text);
 }

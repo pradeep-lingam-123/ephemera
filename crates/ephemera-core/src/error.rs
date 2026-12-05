@@ -57,6 +57,11 @@ pub enum Error {
     #[error("malformed stored state")]
     MalformedState,
 
+    /// A message body does not fit the largest padding bucket and must be
+    /// sent as an attachment instead (PROTOCOL.md 7.3).
+    #[error("content too large for a message")]
+    TooLarge,
+
     /// Envelope encoding or decoding failed.
     #[error("wire error: {0}")]
     Wire(#[from] ephemera_wire::WireError),

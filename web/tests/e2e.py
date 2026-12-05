@@ -97,6 +97,19 @@ def main():
         alice = browser.new_context(**opts).new_page()
         bob = browser.new_context(**opts).new_page()
         tls = watch_tls(alice)
+        # Record the size of every envelope Alice hands the relay, decoded
+        # from base64: exactly what the relay, or anyone watching it, sees.
+        alice.add_init_script("""
+            window.__envelopeSizes = [];
+            const send = WebSocket.prototype.send;
+            WebSocket.prototype.send = function (data) {
+                try {
+                    const f = JSON.parse(data);
+                    if (f.type === 'send') window.__envelopeSizes.push(atob(f.body).length);
+                } catch (e) {}
+                return send.call(this, data);
+            };
+        """)
         for who, page in (("alice", alice), ("bob", bob)):
             page.on("console", lambda m, who=who: m.type == "error" and errors.append(f"{who}: {m.text}"))
             page.on("pageerror", lambda e, who=who: errors.append(f"{who}: {e}"))
@@ -119,6 +132,24 @@ def main():
         send_text(bob, "hi alice")
         expect(alice.locator("#messages")).to_contain_text("hi alice", timeout=10_000)
         print("2. first contact (PQXDH) and replies both ways, delivery receipt seen")
+
+        # -- padding: the relay cannot tell a short reply from a paragraph --
+        before = alice.evaluate("() => window.__envelopeSizes.length")
+        send_text(alice, "ok")
+        expect(bob.locator("#messages")).to_contain_text("ok", timeout=10_000)
+        paragraph = ("A paragraph a hundred times longer than a two-letter reply, sent to "
+                     "check the sizes the relay gets to see. ").ljust(200, ".")
+        assert len(paragraph) == 200
+        send_text(alice, paragraph)
+        expect(bob.locator("#messages")).to_contain_text("the sizes the relay gets to see", timeout=10_000)
+        sizes = alice.evaluate(f"() => window.__envelopeSizes.slice({before})")
+        assert len(sizes) >= 2 and sizes[0] == sizes[1], f"envelope sizes differ: {sizes}"
+        long_text = "z" * 40_000
+        alice.fill("#text", long_text)
+        alice.click("#btn-send")
+        expect(alice.locator("#messages")).to_contain_text("Send it as a file instead", timeout=5_000)
+        print(f"2a. padding: 'ok' and a 200-character text both left as {sizes[0]}-byte envelopes; "
+              f"a 40,000-character text was refused before encryption")
 
         # -- safety numbers ---------------------------------------------
         alice.click("#btn-safety")

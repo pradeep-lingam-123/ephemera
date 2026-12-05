@@ -2,7 +2,7 @@
 
 **Project:** `ephemera` (working name)
 **Document status:** Phases 1 to 5 implemented
-**Version:** 0.6
+**Version:** 0.7
 **Last reviewed:** 2026-12-05
 
 ---
@@ -100,7 +100,7 @@ Listing these is a security control in its own right: a guarantee the UI implies
 
 - **NG-1 — Screenshots, screen recording, and second-camera capture by ADV-5.** Once a recipient holds a decryption key, retention is outside our control. Platform controls (`FLAG_SECURE`) raise the cost on Android; nothing prevents a photograph of the screen. **The UI must not claim otherwise.**
 - **NG-2 — Endpoint malware.** A compromised client sees plaintext by definition (violates TA-1).
-- **NG-3 — Traffic analysis.** v1 performs no message padding and generates no cover traffic. Message sizes and timing are observable to ADV-1 and ADV-3.
+- **NG-3 — Traffic analysis.** v1 pads message and attachment lengths to buckets (PROTOCOL.md §7.3) but generates no cover traffic. Which bucket each message falls in, when it was sent, and how many were sent remain observable to ADV-1 and ADV-3.
 - **NG-4 — Sender anonymity.** The relay learns the recipient of each envelope in order to route it. Sealed sender is deferred to a later phase and tracked as residual risk R-3.
 - **NG-5 — Availability under DoS.** Rate limiting only; no capacity guarantees.
 - **NG-6 — Recovery from total device loss.** No key escrow. Losing the device loses the message history. This is a deliberate trade against G-3.
@@ -183,7 +183,7 @@ This feature attracts more overclaiming than any other, so it is specified exact
 | R-2 | Single device per account; no session migration | Multi-device is the largest single source of protocol complexity and correctness bugs | v2 |
 | R-3 | Relay learns the recipient of every envelope (NG-4) | Sealed sender requires delivery tokens and a separate anti-abuse design | Phase 6 |
 | R-4 | Web client cannot prevent screen capture and depends on browser key storage rather than a hardware-backed keystore | Ships the product without app store friction; Android client closes the gap | Phase 6 |
-| R-5 | No padding; message sizes leak (NG-3) | Bucketed padding is cheap to add but interacts with the attachment design | v2 |
+| R-5 | Padding hides exact lengths, not size classes: an envelope shows which of eight buckets (256 B to 32 KiB) its message is in, a blob its size to within about 12%, and a `PreKeyEnvelope` is recognisable as a first message. Timing and volume are untouched (NG-3) | Constant-size messages or cover traffic would cost bandwidth and battery out of proportion to a 1:1 messenger. In practice almost all messages share the 256-byte bucket | Revisit with cover traffic, if ever |
 | R-6 | No post-quantum post-compromise security. If ADV-8 also steals session state once, it can follow the session past DH-ratchet healing, because healing runs over X25519 | Needs an endpoint compromise *and* a quantum computer; an SPQR-style ratchet is research-grade work | Phase 7 |
 | R-7 | Identity signatures are Ed25519 only, and `IK_sig` has no rotation path, so moving identities to ML-DSA needs a cross-signed rotation flow | Forging needs a quantum computer at the time of attack, so nothing recorded today becomes forgeable | Before NIST's 2030 deprecation date |
 | R-8 | TURN sees call metadata: frame sizes and timing, and for video the first 10 bytes of key frames and 3 of delta frames, which reveal key-frame timing and the resolution | The VP8 depacketizer needs those bytes to find key frames. They are authenticated as SFrame metadata, so TURN can read them but not change them | Revisit with the SFrame RTP payload format |

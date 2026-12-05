@@ -39,6 +39,11 @@ networking, persistence or async. That keeps it testable against
 deterministic vectors, and it is why the same crate runs natively in the
 conformance suite and as WebAssembly in the browser.
 
+**Lengths are padded.** Every message is padded to a power-of-two bucket
+and every attachment with Padmé, so the relay sees size classes, not sizes.
+A two-letter reply, a 200-character paragraph and a read receipt are the
+same length on the wire.
+
 **If a guarantee is missing, the feature is off.** No PQ prekey means no
 session, not a classical one. No TURN server means no call, not a direct
 connection. No encoded-transform support means no call, not unencrypted media.
@@ -97,18 +102,19 @@ Requires a current stable Rust toolchain and Postgres 16 for the relay tests
     DATABASE_URL=postgres://ephemera:devonly@127.0.0.1:5432/ephemera cargo test --workspace
     node --test web/tests/sframe.test.mjs
 
-88 Rust tests pass: RFC 5869, RFC 7748 and RFC 9605 vectors, an ML-KEM-768
+93 Rust tests pass: RFC 5869, RFC 7748 and RFC 9605 vectors, an ML-KEM-768
 cross-check against a second implementation, wire-format round trips and
-rejections, tests for all twenty conformance items in `PROTOCOL.md` §11, and relay
-integration tests against a real database (including ten concurrent fetches
-of a one-view blob, exactly one of which succeeds). Three Node tests check the
-browser's SFrame worker against the same RFC vector.
+rejections, tests for all twenty-one conformance items in `PROTOCOL.md`
+§11, and relay integration tests against a real database (including ten
+concurrent fetches of a one-view blob, exactly one of which succeeds). Three
+Node tests check the browser's SFrame worker against the same RFC vector.
 
 `web/tests/e2e.py` drives two browsers through a real relay and TURN server:
-first contact over PQXDH, receipts, safety numbers, an encrypted attachment,
-view-once, disappearing messages, a reload from encrypted storage, and a video
-call that must connect through TURN only with every frame passing through
-SFrame. See `web/tests/README.md`.
+first contact over PQXDH, receipts, padding (a two-letter reply and a
+200-character paragraph must leave as identical envelopes), safety numbers,
+an encrypted attachment, view-once, disappearing messages, a reload from
+encrypted storage, and a video call that must connect through TURN only with
+every frame passing through SFrame. See `web/tests/README.md`.
 
 ## Running the web client locally
 
@@ -128,6 +134,6 @@ outside with `deploy/tlscheck`.
 
 ## What is not here yet
 
-Message padding (next, see `NEXT.md`), header encryption, key transparency, a post-quantum ratchet, multiple devices per
+Cover traffic (padding hides lengths, not timing), header encryption, key transparency, a post-quantum ratchet, multiple devices per
 account, and native apps. The residual risks these leave open are listed in
 `THREAT-MODEL.md` §10.

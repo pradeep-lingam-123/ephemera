@@ -5,34 +5,48 @@
 
 ## Right now
 
-Pad every `Content` to a size bucket before it is encrypted (O-4, R-5).
+Retire the curve25519-dalek exception: move to curve25519-dalek 5,
+x25519-dalek 3 and ed25519-dalek 3.
 
-With TLS in place, ciphertext length is the most obvious thing left that the
-relay and anyone watching it can read. A 2-byte "ok" and a 900-byte
-paragraph produce envelopes of visibly different sizes, and receipts and
-call signalling have recognisable lengths of their own.
+`deny.toml` and `.cargo/audit.toml` both carry RUSTSEC-2026-0620, the
+AVX-512 scalar multiplication bug. It does not affect any build we make
+today (the 4.x backend needs nightly), but an exception in the crate every
+X25519 and Ed25519 operation runs on should not outlive its fix. Stable
+releases exist as of 2026-12-05: curve25519-dalek 5.1.0, x25519-dalek 3.0.0,
+ed25519-dalek 3.0.0.
 
-Where: `crates/ephemera-core/src/content.rs`. `Content::encode` writes an
-18-byte header, `body_len` and the body; `Content::decode` rejects any
-input whose length is not exactly `18 + body_len`. Padding goes after the
-body, so `body_len` already tells the receiver where the real body ends.
+Where: the workspace `Cargo.toml` pins all three. Expect API changes in
+`crates/ephemera-core/src/keys.rs` (key generation takes an RNG), `x3dh.rs`
+and `ratchet.rs` (`StaticSecret`, `diffie_hellman`), and the
+`verify_strict` and `is_weak` calls on the relay (`server/src/auth.rs`,
+`routes/accounts.rs`, `routes/keys.rs`). `rand_core` may move a major version with them, and
+`OsRng` with it.
 
-Decide while writing it:
+Watch for:
 
-- **Buckets.** Powers of two from 256 bytes up to the 64 KiB envelope
-  ceiling (`ephemera-wire` `MAX_ENVELOPE`), or Padmé (at most 12% overhead,
-  leaks O(log log n) bits)? Remember the ratchet header and AEAD tag sit
-  outside the padded part.
-- **Decode.** Accept trailing bytes only if they are all zero, so a
-  malformed message is still rejected rather than silently truncated.
-- **Attachments.** Blob ciphertext lengths leak too (`plaintext_len` is
-  inside the descriptor, but the stored object is not padded). Same buckets,
-  or a separate scheme for large files?
-- **Spec first.** PROTOCOL.md §7 gains a padding rule and §11 a conformance
-  item; THREAT-MODEL.md R-5 changes from "no padding" to what is left.
+- **Wire compatibility.** Key and signature encodings are standardised and
+  must not change. `crates/ephemera-core/tests/vectors.rs` has RFC 7748
+  vectors for X25519 but none for Ed25519. Add RFC 8032 §7.1 vectors first,
+  on the current version, so the upgrade is checked against them; both sets
+  must then pass unchanged.
+- **Zeroisation.** Check that `StaticSecret` and `SigningKey` still zeroise on
+  drop under the new feature names (T-8).
+- **WebAssembly.** The browser build uses getrandom's `js` feature; a new
+  `rand_core` may need getrandom 0.3 and its `wasm_js` backend instead.
 
-Proven by: a test showing that "ok" and a 200-character message produce
-envelopes of identical length, and that a non-zero padding byte is rejected.
+Proven by: `cargo deny check` and `cargo audit` pass with RUSTSEC-2026-0620
+removed from both files, all 93 Rust tests and the browser end-to-end run
+pass, and `Cargo.lock` holds no curve25519-dalek 4.x.
+
+## Needs you (GitHub settings and a server, not code)
+
+- **Make CI blocking.** Turn on branch protection for `main` requiring the
+  rust, web, deploy and supply-chain jobs. The supply-chain job failed on
+  every push for weeks and nothing stopped a merge (CRYPTO-INVENTORY.md F-10).
+- **Run the stack on a real host.** CI proves the images exist and the relay
+  image builds, but `deploy/stack.yml` has not run end to end with a real
+  domain. Do it, run `deploy/tlscheck` and `web/tests/e2e.py` against it,
+  then pin every image to its digest.
 
 ## Done
 
@@ -44,30 +58,23 @@ envelopes of identical length, and that a non-zero padding byte is rejected.
 6. ~~Browser client (Rust to WebAssembly), encrypted local storage~~ `28664f8`
 7. ~~Calls: TURN only, SFrame keyed from the ratchet~~ `28664f8`
 8. ~~TLS 1.3 with X25519MLKEM768 in front of the relay; hardened coturn;
-   deployable stack (`deploy/`)~~
+   deployable stack (`deploy/`)~~ `3f5034f`
+9. ~~Supply chain: advisories patched, CI green~~ `10e8dd2`
+10. ~~Padding: power-of-two buckets for messages, Padmé for attachments
+    (O-4)~~
 
 ## After that
 
-- **Make CI blocking.** Turn on branch protection for `main` requiring the
-  rust, web, deploy and supply-chain jobs. The supply-chain job failed on
-  every push for weeks and nothing stopped a merge (CRYPTO-INVENTORY.md F-10).
-- **Retire the dalek exception.** Move to curve25519-dalek 5 (x25519-dalek 3,
-  ed25519-dalek 3) and delete RUSTSEC-2026-0620 from `deny.toml` and
-  `.cargo/audit.toml`.
-- **Run the stack on a real host.** CI proves the images exist and the
-  relay image builds, but `deploy/stack.yml` has not yet run end to end with
-  a real domain. Do it, run `deploy/tlscheck` and `web/tests/e2e.py` against
-  it, then pin every image to its digest.
 - **Header encryption (O-1).** Hides `ratchet_pub` and counters from the
   relay, which also removes the clear-header HNDL exposure noted in
   CRYPTO-INVENTORY.md §5.1.
 - **External review.** Before anyone relies on this, someone who did not
-  write it should read PROTOCOL.md §4, §5 and §13 against the code.
+  write it should read PROTOCOL.md §4, §5, §7.3 and §13 against the code.
 - **TURN over TLS** on 443 for callers behind firewalls that block UDP and
   3478.
-- **Key transparency (R-1)**, **code transparency for the web client (R-9)**
-  and the **post-quantum ratchet (O-6, R-6)** are research-sized. Do not
-  start them before the items above.
+- **Key transparency (R-1)**, **code transparency for the web client (R-9)**,
+  **cover traffic (R-5)** and the **post-quantum ratchet (O-6, R-6)** are
+  research-sized. Do not start them before the items above.
 
 ## Notes to self
 
@@ -87,3 +94,6 @@ envelopes of identical length, and that a non-zero padding byte is rejected.
   side and the frames bypass the worker. `call.js` attaches at `addTrack`.
 - Status online in the UI means prekeys are published. Going online first
   let a fast peer fetch an empty bundle and get a 404.
+- Padding is in `Content::encode`, so it cannot be forgotten by a caller,
+  and `encode` runs before `session.encrypt`, so an oversized message fails
+  without moving the ratchet. Keep that order.

@@ -48,6 +48,10 @@ pub enum ClientError {
     /// Input from the relay or the UI was malformed.
     #[error("malformed")]
     Malformed,
+    /// The message body is over the largest padding bucket; send it as an
+    /// attachment (PROTOCOL.md 7.3).
+    #[error("too_large")]
+    TooLarge,
     /// A protocol check failed: bad signature, replay, failed AEAD.
     #[error("rejected: {0}")]
     Rejected(String),
@@ -57,6 +61,7 @@ impl From<CoreError> for ClientError {
     fn from(e: CoreError) -> Self {
         match e {
             CoreError::IdentityChanged => ClientError::IdentityChanged,
+            CoreError::TooLarge => ClientError::TooLarge,
             CoreError::MalformedState | CoreError::Wire(_) | CoreError::MalformedKey => {
                 ClientError::Malformed
             }
@@ -405,7 +410,8 @@ impl Account {
             ttl_ms,
             body: body.to_vec(),
         }
-        .encode();
+        // Padded to its bucket (7.3). Fails before the ratchet moves.
+        .encode()?;
         let msg = p.session.encrypt(&plaintext)?;
         let envelope = match (&p.pending, p.session.phase) {
             (Some(pending), SessionPhase::PendingInitial) => PreKeyEnvelope {
@@ -880,6 +886,66 @@ mod tests {
         );
         assert_eq!(bob.opks.len(), 99, "the used OPK is deleted");
         assert_eq!(bob.pq_one_time.len(), 99, "the used ML-KEM key is deleted");
+    }
+
+    /// Conformance item 21 end to end (PROTOCOL.md 7.3, 11).
+    #[test]
+    fn padding_hides_lengths_and_refuses_oversize_before_the_ratchet_moves() {
+        let mut alice = Account::create("alice");
+        let mut bob = Account::create("bob");
+        let mut relay = FakeRelay::new(&mut bob);
+        alice.start_session("bob", &relay.bundle()).unwrap();
+
+        // The largest message fits the wire limit even as a PreKeyEnvelope,
+        // the envelope with the most overhead.
+        let biggest = "x".repeat(content::MAX_BODY);
+        let first = text(&mut alice, "bob", &biggest);
+        assert!(matches!(
+            Envelope::decode(&first).unwrap(),
+            Envelope::PreKey(_)
+        ));
+        assert!(
+            first.len() <= ephemera_wire::MAX_ENVELOPE,
+            "{} bytes",
+            first.len()
+        );
+        assert_eq!(read(&mut bob, "alice", &first), biggest);
+
+        // One byte more is refused, and the session is untouched: the next
+        // message still decrypts in order.
+        let too_big = vec![b'x'; content::MAX_BODY + 1];
+        let before = alice.export();
+        assert_eq!(
+            alice.encrypt("bob", content::TYPE_TEXT, 0, 0, &too_big, 1),
+            Err(ClientError::TooLarge)
+        );
+        assert_eq!(
+            *alice.export(),
+            *before,
+            "no state changed, not even a chain step"
+        );
+        let reply = text(&mut bob, "alice", "got it");
+        assert_eq!(read(&mut alice, "bob", &reply), "got it");
+
+        // Established: "ok", a 200-character text and a receipt are all the
+        // same length on the wire.
+        let ok = text(&mut alice, "bob", "ok");
+        let long = text(&mut alice, "bob", &"y".repeat(200));
+        let id = content::message_id(&ok);
+        let (rcpt, _) = bob
+            .encrypt(
+                "alice",
+                content::TYPE_RECEIPT,
+                0,
+                0,
+                &content::receipt(&id, 1),
+                1,
+            )
+            .unwrap();
+        assert_eq!(ok.len(), long.len());
+        assert_eq!(ok.len(), rcpt.len());
+        assert_eq!(read(&mut bob, "alice", &ok), "ok");
+        assert_eq!(read(&mut bob, "alice", &long), "y".repeat(200));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 # Protocol specification
 
 **Project:** `ephemera`
-**Version:** 0.6
-**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3).
+**Version:** 0.7
+**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3). v0.7 pads every message and attachment (§7.3, closing O-4).
 **Companion document:** `THREAT-MODEL.md` — goal and threat IDs referenced here (`G-*`, `T-*`) are defined there.
 
 Requirement keywords (MUST, SHOULD, MAY) follow RFC 2119.
@@ -319,7 +319,7 @@ Headers are **not** encrypted in v1. An observer sees ratchet public keys and me
 
 ### 6.4 Size limits
 
-Envelopes exceeding 64 KiB MUST be rejected. Larger content goes to the blob store as an attachment (§7).
+Envelopes exceeding 64 KiB MUST be rejected. A padded `Content` is at most 32,768 bytes (§7.3), so even a `PreKeyEnvelope` carrying the largest one stays well inside the limit. Anything larger goes to the blob store as an attachment (§7.1).
 
 ---
 
@@ -334,6 +334,7 @@ The AEAD plaintext is a `Content` structure. This layer is invisible to the serv
 10   4    ttl_ms          0 = no expiry
 14   4    body_len
 18   ...  body
+...  ...  padding         zero bytes up to the bucket size (§7.3)
 ```
 
 | `content_type` | Meaning |
@@ -362,7 +363,7 @@ The AEAD plaintext is a `Content` structure. This layer is invisible to the serv
 130  ...  mime          IANA type, ASCII
 ```
 
-Encryption is XChaCha20-Poly1305 over the whole plaintext with `cek`. The client MUST verify `ct_digest` before attempting decryption, so a malicious blob store cannot feed arbitrary bytes into the AEAD.
+Encryption is XChaCha20-Poly1305 with `cek` over the plaintext followed by zero bytes up to its padded length (§7.3). `plaintext_len` is the length before padding. The client MUST verify `ct_digest` before attempting decryption, so a malicious blob store cannot feed arbitrary bytes into the AEAD.
 
 `cek` exists only inside this descriptor, which is itself inside the ratcheted envelope. It is never transmitted separately and never reaches the server.
 
@@ -381,7 +382,31 @@ Encryption is XChaCha20-Poly1305 over the whole plaintext with `cek`. The client
 | One-view | `viewed` when the viewer is closed |
 | Expiring | `expired` when the timer fires |
 
-A `viewed` receipt for one-view content triggers local deletion of the sender's copy. Receipts are themselves `Content` with `flags` = 0 and are never acknowledged, so they cannot loop. They are best effort: a lost receipt costs a status label, never a security property.
+A `viewed` receipt for one-view content triggers local deletion of the sender's copy. Receipts are padded like any other `Content` (§7.3), so on the wire they look like short texts. Receipts are themselves `Content` with `flags` = 0 and are never acknowledged, so they cannot loop. They are best effort: a lost receipt costs a status label, never a security property.
+
+### 7.3 Padding
+
+Without padding, the relay and anyone watching it can tell a two-letter reply from a paragraph, a receipt from a text, and call signalling from both (NG-3, R-5). Every length that leaves the device is therefore rounded up to a bucket.
+
+**Messages.** An encoded `Content` (header, body) is followed by zero bytes up to the smallest power of two that holds it, with a minimum of 256 bytes:
+
+```
+padded_len = max(256, next_power_of_two(18 + body_len))      256 ≤ padded_len ≤ 32768
+```
+
+There are eight buckets, 256 to 32,768 bytes. A `Content` that would need more than 32,768 bytes (a body over 32,750 bytes) MUST NOT be sent as a message; send it as an attachment. Since the ratchet header and AEAD tag have fixed sizes, every envelope of one type in one bucket has the same length. In practice almost all traffic, short texts, receipts, attachment descriptors and ICE candidates alike, falls in the 256-byte bucket.
+
+**Attachments.** Blob plaintext is padded with zero bytes to
+
+```
+padded_len = padme(max(256, plaintext_len))
+padme(L):  E = floor(log2 L);  S = floor(log2 E) + 1;  m = 2^(E − S) − 1
+           return (L + m) AND NOT m
+```
+
+Padmé (Nikitin et al., *Reducing Metadata Leakage from Encrypted Files and Communication with PURBs*, PETS 2019) adds at most about 12% and leaves O(log log L) bits of the length observable. Doubling, as for messages, would cost up to 100% on large files.
+
+**Receivers** MUST reject a `Content` whose total length is not exactly the `padded_len` its `body_len` implies, and MUST reject any non-zero padding byte, in messages and attachments alike. Padding is inside the AEAD, so this is not an integrity check: it keeps encodings canonical, so a non-conforming sender fails loudly instead of standing out on the wire.
 
 ---
 
@@ -557,6 +582,7 @@ The relay validates only what routing needs: base64, the 64 KiB ceiling (§6.4) 
 18. **SFrame** — the key schedule, nonce and AEAD MUST reproduce the RFC 9605 Appendix C.3 vector for cipher suite 0x0004, in the core and in the browser worker alike.
 19. **State round trip** — a session exported and re-imported mid-conversation MUST continue in both directions; truncated state or an unknown `STATE_VERSION` MUST be rejected.
 20. **Safety numbers** — both parties MUST compute the same 60 digits, and substituting either identity key MUST change them.
+21. **Padding** — a 2-byte and a 200-byte text MUST produce envelopes of identical length; a body that does not fit 32,768 bytes MUST be refused before the ratchet advances; non-zero padding or a non-canonical length MUST be rejected; Padmé MUST match the formula in §7.3 and stay within 12% overhead.
 
 Tests 4–6 SHOULD additionally be expressed as `proptest` properties over randomised delivery orderings.
 
@@ -569,7 +595,7 @@ Tests 4–6 SHOULD additionally be expressed as `proptest` properties over rando
 | O-1 | Header encryption to reduce relay-side linkability |
 | O-2 | Sealed sender; interacts with the auth model in §10 |
 | O-3 | ~~SFrame key derivation for calls~~ — resolved in v0.5, §13.2 |
-| O-4 | Bucketed padding for envelope sizes (R-5) |
+| O-4 | ~~Bucketed padding for envelope sizes~~ — resolved in v0.7, §7.3 |
 | O-5 | Key transparency log (R-1) |
 | O-6 | Post-quantum ratchet (SPQR-style) for post-quantum post-compromise security (R-6) |
 | O-7 | Post-quantum identity signatures (ML-DSA) and a cross-signed identity rotation flow (R-7) |
