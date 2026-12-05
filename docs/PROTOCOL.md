@@ -1,8 +1,8 @@
 # Protocol specification
 
 **Project:** `ephemera`
-**Version:** 0.4
-**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001.
+**Version:** 0.5
+**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3.
 **Companion document:** `THREAT-MODEL.md` — goal and threat IDs referenced here (`G-*`, `T-*`) are defined there.
 
 Requirement keywords (MUST, SHOULD, MAY) follow RFC 2119.
@@ -221,7 +221,7 @@ On receiving a message with `n` greater than expected, the receiver advances the
 
 - `MAX_SKIP = 1000` per chain. Exceeding it aborts processing of that message and MUST NOT partially mutate session state (T-6).
 - `MAX_STORED_SKIPPED = 2000` across the session, evicted oldest-first.
-- Skipped keys expire after 7 days and are zeroised on eviction or expiry.
+- Skipped keys expire after 7 days and are zeroised on eviction or expiry. Each key carries the wall-clock time it was stored, because the map is persisted (§14) and a monotonic clock does not survive a restart. A clock moved forward expires keys early, which costs a late message; a clock moved back delays expiry, bounded by `MAX_STORED_SKIPPED`. Skipped keys are not ephemeral content, so §8.2 does not apply to them.
 - A skipped key MUST be deleted immediately on use — this is what makes replay detection (T-5) work.
 - Decryption MUST NOT mutate session state unless the AEAD verifies. An implementation that advances the chain, stores skipped keys, or performs a DH ratchet step before authenticating the payload allows an attacker to desynchronise a session with forged ciphertext, without breaking any cryptography. Implementations SHOULD operate on a copy of the session and commit only on success.
 
@@ -340,7 +340,7 @@ The AEAD plaintext is a `Content` structure. This layer is invisible to the serv
 |---|---|
 | 0x01 | Text (UTF-8) |
 | 0x02 | Attachment descriptor |
-| 0x03 | Call signalling |
+| 0x03 | Call signalling (§13.1) |
 | 0x04 | Receipt |
 | 0x05 | Session control |
 
@@ -373,7 +373,15 @@ Encryption is XChaCha20-Poly1305 over the whole plaintext with `cek`. The client
 16   1    kind          0x01 delivered | 0x02 viewed | 0x03 expired
 ```
 
-A `viewed` receipt for one-view content triggers local deletion of the sender's copy.
+`ref_id` is the acknowledged envelope's `message_id`: the first 16 bytes of SHA-256 over the complete encoded envelope (§6.1) as sent. Both sides compute it from the same bytes, so it is never transmitted alongside the message and tells the relay nothing it does not already hold.
+
+| Content | Receipt sent by the recipient |
+|---|---|
+| Ordinary (`flags` = 0) | `delivered` on successful decryption |
+| One-view | `viewed` when the viewer is closed |
+| Expiring | `expired` when the timer fires |
+
+A `viewed` receipt for one-view content triggers local deletion of the sender's copy. Receipts are themselves `Content` with `flags` = 0 and are never acknowledged, so they cannot loop. They are best effort: a lost receipt costs a status label, never a security property.
 
 ---
 
@@ -448,6 +456,8 @@ The relay stores and forwards. It performs no cryptographic operation on user co
 | `WS` | `/v1/ws` | Bidirectional envelope stream |
 | `POST` | `/v1/blobs` | Upload attachment ciphertext, returns `blob_id` |
 | `GET` | `/v1/blobs/{blob_id}` | Retrieve; atomic consume for one-view (§8.1) |
+| `GET` | `/v1/turn` | Short-lived TURN credentials for one call (§13.5) |
+| `GET` | `/*` | The web client, when the relay is started with `WEB_DIR` (§14.2) |
 
 Every route except registration, the two authentication routes and the health checks requires a session token. Bundle fetches are rate-limited per caller (T-2). The relay verifies every prekey signature on upload against the caller's `IK_sig` and stores nothing from a request that contains a bad one; like the registration check, this keeps unusable rows out of the database and is not a guarantee clients may rely on (T-1).
 
@@ -544,6 +554,10 @@ The relay validates only what routing needs: base64, the 64 KiB ceiling (§6.4) 
 16. **Ciphertext tamper** — flipping any bit of `pq_ct` MUST cause the first AEAD to fail.
 17. **Initial replay** — a repeated `EK_A`, a consumed OPK id, or a consumed one-time PQ id MUST be rejected; a last-resort PQ key MAY be reused.
 
+18. **SFrame** — the key schedule, nonce and AEAD MUST reproduce the RFC 9605 Appendix C.3 vector for cipher suite 0x0004, in the core and in the browser worker alike.
+19. **State round trip** — a session exported and re-imported mid-conversation MUST continue in both directions; truncated state or an unknown `STATE_VERSION` MUST be rejected.
+20. **Safety numbers** — both parties MUST compute the same 60 digits, and substituting either identity key MUST change them.
+
 Tests 4–6 SHOULD additionally be expressed as `proptest` properties over randomised delivery orderings.
 
 ---
@@ -554,8 +568,93 @@ Tests 4–6 SHOULD additionally be expressed as `proptest` properties over rando
 |---|---|
 | O-1 | Header encryption to reduce relay-side linkability |
 | O-2 | Sealed sender; interacts with the auth model in §10 |
-| O-3 | SFrame key derivation from the ratchet root for calls — Phase 5 |
+| O-3 | ~~SFrame key derivation for calls~~ — resolved in v0.5, §13.2 |
 | O-4 | Bucketed padding for envelope sizes (R-5) |
 | O-5 | Key transparency log (R-1) |
 | O-6 | Post-quantum ratchet (SPQR-style) for post-quantum post-compromise security (R-6) |
 | O-7 | Post-quantum identity signatures (ML-DSA) and a cross-signed identity rotation flow (R-7) |
+
+---
+
+## 13. Calls
+
+Calls are 1:1 audio and video over WebRTC. Two independent layers protect media: DTLS-SRTP between the browsers, and SFrame (RFC 9605) above it, under keys that never touch DTLS or any server (T-15). Media always flows through TURN (T-14).
+
+### 13.1 Signalling
+
+Call signalling is `Content` with `content_type` 0x03 and `flags` 0, sent through the ordinary ratchet. The relay cannot tell a call message from any other. The body is a UTF-8 JSON object:
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `offer` | `call`, `sdp`, `video`, `secret` | Start a call |
+| `answer` | `call`, `sdp`, `secret` | Accept it |
+| `ice` | `call`, `c` | One ICE candidate |
+| `end` | `call`, `reason` | `ended`, `declined`, `busy`, `no_answer` or `failed` |
+
+`call` is a random 16-byte id, hex-encoded, chosen by the caller. Messages whose `call` does not match the current call are ignored. A client already in a call answers a new `offer` with `end`/`busy`. Signals are sent strictly in order, so a candidate never overtakes its offer.
+
+### 13.2 Call secrets and base keys
+
+Each party generates a fresh 32-byte `call_secret` and sends it base64-encoded in `secret`, so only inside the ratchet. Each party's media is protected under a base key derived from its own secret:
+
+```
+base_key = HKDF-SHA-256(salt = call_id, ikm = call_secret,
+                        info = "ephemera_sframe_v1", L = 16)
+```
+
+The secret inherits the session's authentication: only the holder of the peer's ratchet state can read it, and a relay that substitutes SDP cannot substitute the secret. It also inherits forward secrecy: secrets live in memory for the length of the call and are wiped when it ends. Deriving keys from the ratchet root instead (the v0.4 wording of O-3) was rejected: the two parties' root keys move at different moments, so they cannot both read the same root at call time without extra synchronisation (THREAT-MODEL.md §12).
+
+### 13.3 SFrame parameters
+
+Cipher suite `AES_128_GCM_SHA256_128` (0x0004). Key and salt come from RFC 9605 §4.4.2:
+
+```
+sframe_secret = HKDF-Extract("", base_key)
+sframe_key    = HKDF-Expand(sframe_secret, "SFrame 1.0 Secret key "  || KID || 0x0004, 16)
+sframe_salt   = HKDF-Expand(sframe_secret, "SFrame 1.0 Secret salt " || KID || 0x0004, 12)
+nonce         = sframe_salt XOR be96(CTR)
+```
+
+`KID` is an 8-byte big-endian integer in the labels. Every (sender, track kind) pair has its own KID, so two encoders with independent counters never share a key:
+
+| KID | Sender | Track |
+|---|---|---|
+| 0 | caller | audio |
+| 1 | caller | video |
+| 2 | callee | audio |
+| 3 | callee | video |
+
+`CTR` starts at 0 for each KID and increments per frame. A KID outside the peer's two values is rejected.
+
+### 13.4 Frame layout
+
+```
+frame = clear || header || AES-GCM(sframe_key, nonce, aad = header || clear, payload)
+```
+
+`header` is the RFC 9605 §4.3 header for `(KID, CTR)`. For audio, `clear` is empty. For video the codec is restricted to VP8, and `clear` is the first 10 bytes of a key frame or the first 3 of a delta frame. The RTP depacketizer reads these bytes to find key frames, so they stay readable, but as SFrame metadata they are authenticated: changing one fails the tag.
+
+A receiver drops, without passing to the decoder, any frame that is too short, carries an unknown KID, fails authentication, or repeats a `CTR` within a 1,024-frame window per KID. No frame is ever sent in clear: a sender with no key yet drops the frame.
+
+### 13.5 Transport
+
+Clients MUST create the peer connection with `iceTransportPolicy: "relay"` and MUST discard any received candidate whose type is not `relay` (T-14). Credentials come from `GET /v1/turn`: coturn's `use-auth-secret` scheme, username `<expiry>:<random id>`, password `base64(HMAC-SHA1(secret, username))`, valid for 10 minutes. The random id keeps account names out of TURN logs.
+
+If the relay has no TURN server (`/v1/turn` answers 404), or the browser cannot run an encoded transform, there is no call. Clients MUST NOT fall back to direct connections or unencrypted frames.
+
+---
+
+## 14. Client state at rest
+
+### 14.1 State encoding
+
+Account and session state is a versioned binary encoding (`STATE_VERSION` = 1): the identity, current and previous signed prekeys, one-time and PQ prekeys with their publication marks, the replay guard, and each peer's pinned identity, verification flag and ratchet state. Decoding rejects truncated input and unknown versions. The encoding holds private keys in clear, so it MUST only ever be written encrypted (§14.2).
+
+The client persists state after every ratchet step and before the resulting envelope leaves the device, so a crash can lose a message but never reuse a message key.
+
+### 14.2 Web client
+
+- State and message history are stored in IndexedDB, each record AES-256-GCM encrypted under a WebCrypto key created with `extractable: false` (TA-2). The record name is bound in as associated data, so records cannot be swapped.
+- One-view and expiring content is never written to storage (§8.2, §8.3).
+- All protocol logic runs in Rust compiled to WebAssembly. JavaScript moves bytes and draws the UI; it never builds an envelope or derives a key.
+- Every response carries a Content Security Policy with no inline script or style: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a `Permissions-Policy` limiting camera and microphone to the page itself.

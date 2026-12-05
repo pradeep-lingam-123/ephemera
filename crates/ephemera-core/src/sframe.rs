@@ -6,7 +6,7 @@
 //! module owns everything that decides *which* key: the base key, the
 //! RFC 9605 derivation, and the header layout. The test module carries a
 //! reference AEAD so the whole pipeline is checked against the RFC's test
-//! vector (PROTOCOL.md 9).
+//! vector (PROTOCOL.md 13).
 //!
 //! Base keys never come from DTLS or from anything the relay or TURN server
 //! supplies (T-15). Each side generates a 32-byte call secret and sends it
@@ -34,7 +34,7 @@ pub const CALL_ID_LEN: usize = 16;
 /// HKDF info binding a call secret to SFrame use in this protocol.
 pub const CTX_SFRAME: &[u8] = b"ephemera_sframe_v1";
 
-/// KID assignment (PROTOCOL.md 9.3). Every (sender, track kind) pair has its
+/// KID assignment (PROTOCOL.md 13.3). Every (sender, track kind) pair has its
 /// own KID, so its own key and salt, so two encoders with independent
 /// counters can never produce the same nonce under the same key.
 pub fn kid(callee: bool, video: bool) -> u64 {

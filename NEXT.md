@@ -5,99 +5,61 @@
 
 ## Right now
 
-Write `server/migrations/0002_auth_tokens.sql`.
+Put the relay behind TLS that negotiates a hybrid post-quantum key exchange.
 
-Decision made 2026-09-07: short-lived opaque session token, specified in
-PROTOCOL.md §10.2. §10 was reworded and the correction recorded in
-THREAT-MODEL.md §12.
+Everything the README describes now exists and is tested, but only on
+`127.0.0.1`. TA-5 assumes TLS between client and relay, and the inventory
+(CRYPTO-INVENTORY.md §2) still lists that link as "not started" and HNDL for
+metadata: who talks to whom, when, and how much.
 
-The table has to carry what §10.2 commits to: a 32-byte token stored as a
-SHA-256 hash, scoped to exactly one account, expiring 15 minutes from issue,
-deleted on lookup when expired and swept periodically.
+Write `deploy/Caddyfile` and add `caddy` and `coturn` services to
+`deploy/docker-compose.yml`:
 
-Open questions to settle while writing it:
+- Caddy terminates TLS for the relay and proxies `/v1/ws` as a WebSocket.
+  Recent Caddy builds offer `X25519MLKEM768` by default; confirm it rather
+  than assume it.
+- Caddy must pass the relay's own CSP and security headers through untouched
+  (PROTOCOL.md §14.2), not replace them.
+- coturn with `use-auth-secret`, the same secret as the relay's
+  `TURN_SECRET`, a small relay port range, and `denied-peer-ip` for private
+  ranges so the TURN server cannot be used to reach the host's network.
 
-- Primary key — the hash is unique and unguessable, which suggests one answer.
-  But is there ever a need to look up tokens *by account*, to invalidate all
-  sessions on identity change? That changes what gets indexed.
-- Store `account_id` directly rather than `username`. The account id is known
-  at issue time, and a foreign key gets `ON DELETE CASCADE`, which
-  `auth_challenges` does not have.
-- `CHECK (octet_length(...) = 32)` on the hash, matching the convention in
-  `0001_init.sql`.
-- Which column does the sweep need an index on?
+Proven by: `web/tests/e2e.py https://<host>` passes against the deployed
+stack, and a TLS handshake capture (or `openssl s_client -groups
+X25519MLKEM768`) shows the hybrid group selected.
 
-Proven by: `cargo run -p ephemera-server` applies the migration cleanly on
-startup.
+## Done
 
-Then `auth::issue_token` / `verify_token`, then `/v1/auth/verify` returning a
-token, then `impl FromRequestParts for Caller`, then `caller: Caller` on
-`keys::publish` — proven by a 401 without credentials and a 200 with them.
+1. ~~Cryptographic core: X3DH, Double Ratchet, wire format~~ Phase 1
+2. ~~Inventory fixes F-1 to F-8, CI with cargo-deny and cargo-audit~~ `28b8dbc`
+3. ~~Hybrid post-quantum session establishment, PQXDH (ADR-001)~~ `2a94f0b`
+4. ~~Relay: session tokens, prekey publication, atomic OPK and PQ consume~~ `2c33f98`
+5. ~~Relay: WebSocket store-and-forward, one-view blobs~~ `6edbcf6`
+6. ~~Browser client (Rust to WebAssembly), encrypted local storage~~ `28664f8`
+7. ~~Calls: TURN only, SFrame keyed from the ratchet~~ `28664f8`
 
-## Order of work
+## After that
 
-1. ~~Health endpoints answering, migrations applied~~ done
-2. ~~`POST /v1/accounts` — registration~~ done
-3. ~~`auth::issue_challenge` / `verify_challenge`~~ done — full round trip
-   verified 2026-09-07: register 200, challenge 200, verify 200 returning the
-   registered account id, replay 401, challenge for an unregistered username
-   issued and 401 only at verify (T-21)
-4. ~~Authenticated-caller carriage — decision~~ done: short-lived opaque
-   token, PROTOCOL.md §10.2
-5. Token table, `Caller` extractor
-6. `POST /v1/keys/prekeys` — publication
-7. `WS /v1/ws` — store-and-forward
-8. Blobs — **atomic one-view consume**, see the note in the source
-
-Steps 6 and 8 are the two that matter. Both are single-statement atomicity
-requirements, and both fail silently if you get them wrong: no error, just a
-guarantee that quietly isn't true.
-
-## Open, small, do soon
-
-- **Reserve `count` as a username.** `username_fmt` accepts it, and
-  `/v1/keys/count` is routed before `/v1/keys/:username`, so registering that
-  name makes an account permanently unreachable for bundle fetches with no
-  error anywhere. Reserved-name list at registration.
-- **`auth_challenges` has no sweep.** `issue_challenge` inserts a row for any
-  username, unauthenticated, and only `verify_challenge` deletes. An
-  unauthenticated caller can grow that table without limit. The index on
-  `expires_at` is already there for it.
-- **`ephemera_auth_v1` is not in PROTOCOL.md.** Every other context string is
-  specified (§3.1, §3.2, §4, §5). This one exists only in `auth.rs`, which is
-  why `examples/sign.rs` has to duplicate it.
-- **`PUT` vs `POST` on prekeys.** §10 says `PUT /v1/keys/prekeys`; `main.rs`
-  routes `post`. Pick one.
-- **`opk_pub` when no OPK is available.** §3.2 says all-zero 32 bytes;
-  `BundleResponse` has `Option<String>`, absent. Reconcile before writing
-  `bundle` — the client parses whichever ships.
-- **Conformance test 12** (map ceiling), so PROTOCOL.md §11 stops claiming
-  coverage that does not exist. Pattern is in t7 and t11.
-- **CI.** `cargo test`, `cargo clippy`, `cargo fmt --check`, `cargo audit`.
-  T-20 commits to cargo-audit and cargo-deny as blocking checks and there is
-  currently nothing behind that claim.
-- **WebSocket token lifetime is unresolved.** A 15-minute token against a
-  connection that may stay open for hours: checked only at connect, or
-  re-checked during the connection's life? If only at connect, the effective
-  bound on relay access is the connection lifetime, and PROTOCOL.md §10.2
-  overstates its guarantee. Settle before writing `routes::ws::handler`.
+- **Bucketed padding (O-4, R-5).** Pad `Content` to size buckets before
+  encryption. Cheap, and it closes the most obvious metadata leak after TLS.
+- **Header encryption (O-1).** Hides `ratchet_pub` and counters from the
+  relay, which also removes the clear-header HNDL exposure noted in
+  CRYPTO-INVENTORY.md §5.1.
+- **External review.** Before anyone relies on this, someone who did not
+  write it should read PROTOCOL.md §4, §5 and §13 against the code.
+- **Key transparency (R-1)** and the **post-quantum ratchet (O-6, R-6)** are
+  research-sized. Do not start them before the three above.
 
 ## Notes to self
 
-- The server crate has no `ephemera-core` dependency, by design. If you reach
-  for it, what you're writing belongs on the client.
-- `git grep -n 'todo!' server/` is the progress bar.
-- Async Rust is new. Expect the borrow checker to be harder here than in the
-  core crate; state moved into handlers needs `Clone`, and `.await` points are
-  where lifetimes get interesting.
-- `CHALLENGE_TTL_SECS = 60` is too short to hand-drive with copy-paste. Script
-  the round trip: capture the nonce with `ConvertFrom-Json`, call the built
-  binary at `target\debug\examples\sign.exe` rather than `cargo run`, and post
-  in one paste. Several 401s during the first round trip were expiry, not
-  signature failure.
-- Examples cannot reach a binary crate's private modules, which is why
-  `sign.rs` duplicates `CTX_AUTH`. A `lib.rs` re-exporting the modules would
-  fix it properly.
-  - Session tokens are hashed at rest, so `verify_token` hashes the presented
-  token and looks up by hash. There is no way to recover a token from the
-  table, which is the point.
+- The relay has no `ephemera-core` logic beyond decoding what routing needs.
+  If you reach for more, what you are writing belongs on the client.
+- The browser build needs `wasm32-unknown-unknown`. Where rustup cannot
+  download it, `BUILD_STD=1 web/build.sh` builds std from `rust-src`.
+- The end-to-end test needs a real TURN server. `turnserver` from coturn with
+  `--allow-loopback-peers` works on one machine; see `web/tests/README.md`.
+- Chrome needs the receive-side encoded transform attached when the
+  transceiver is created. Waiting for `ontrack` is too late on the caller's
+  side and the frames bypass the worker. `call.js` attaches at `addTrack`.
+- Status online in the UI means prekeys are published. Going online first
+  let a fast peer fetch an empty bundle and get a 404.

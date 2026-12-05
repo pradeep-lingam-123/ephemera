@@ -8,7 +8,7 @@
 // VP8 needs its payload header readable by the RTP depacketizer to find key
 // frames, so the first 10 bytes of a key frame and 3 of a delta frame stay in
 // clear, ahead of the SFrame header, and are bound in as SFrame metadata:
-// readable by TURN, but any change to them fails the tag (PROTOCOL.md 9.4).
+// readable by TURN, but any change to them fails the tag (PROTOCOL.md 13.4).
 
 import { importKey, seal, open, ReplayWindow } from './sframe.js';
 

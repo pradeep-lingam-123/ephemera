@@ -2,7 +2,7 @@
 
 **Project:** `ephemera` (working name)
 **Document status:** Phases 1 to 5 implemented
-**Version:** 0.4
+**Version:** 0.5
 **Last reviewed:** 2026-12-05
 
 ---
@@ -145,8 +145,8 @@ Listing these is a security control in its own right: a guarantee the UI implies
 
 | ID | Threat | Mitigation |
 |---|---|---|
-| T-14 | ICE candidate exchange discloses both peers' IP addresses | `iceTransportPolicy: 'relay'` enforced; client rejects any non-relay candidate |
-| T-15 | SFU or TURN operator decrypts call media | SFrame (RFC 9605) applied via insertable streams; SFrame base key derived from the ratcheted session, never from DTLS or from anything the server supplies |
+| T-14 | ICE candidate exchange discloses both peers' IP addresses | `iceTransportPolicy: 'relay'` enforced; client rejects any non-relay candidate. No TURN server means no call, never a direct fallback (PROTOCOL.md §13.5) |
+| T-15 | SFU or TURN operator decrypts call media | SFrame (RFC 9605) on every frame in an encoded-transform worker. Each side's base key comes from a call secret it sends only inside the ratchet, never from DTLS or from anything a server supplies; one KID per sender and track kind; frames that fail authentication or replay a counter are dropped (PROTOCOL.md §13.2 to §13.4) |
 | T-16 | TURN credential theft enables open relay abuse | Short-lived HMAC credentials (coturn `use-auth-secret`), issued per call, expiring in minutes |
 
 ### Platform and operational
@@ -185,6 +185,7 @@ This feature attracts more overclaiming than any other, so it is specified exact
 | R-5 | No padding; message sizes leak (NG-3) | Bucketed padding is cheap to add but interacts with the attachment design | v2 |
 | R-6 | No post-quantum post-compromise security. If ADV-8 also steals session state once, it can follow the session past DH-ratchet healing, because healing runs over X25519 | Needs an endpoint compromise *and* a quantum computer; an SPQR-style ratchet is research-grade work | Phase 7 |
 | R-7 | Identity signatures are Ed25519 only, and `IK_sig` has no rotation path, so moving identities to ML-DSA needs a cross-signed rotation flow | Forging needs a quantum computer at the time of attack, so nothing recorded today becomes forgeable | Before NIST's 2030 deprecation date |
+| R-8 | TURN sees call metadata: frame sizes and timing, and for video the first 10 bytes of key frames and 3 of delta frames, which reveal key-frame timing and the resolution | The VP8 depacketizer needs those bytes to find key frames. They are authenticated as SFrame metadata, so TURN can read them but not change them | Revisit with the SFrame RTP payload format |
 
 ---
 
@@ -220,3 +221,12 @@ Re-open this document when any of the following occur:
   found the X3DH buffer reallocating and stranding key material (T-8),
   non-strict Ed25519 verification, and that T-20's CI claim had nothing behind
   it. All three fixed.
+- **O-3 and T-15, v0.4 → v0.5.** Both said SFrame keys would be derived from
+  the ratchet root. Implementing calls showed this does not work as written:
+  the two parties' root keys advance at different moments (each DH ratchet
+  step happens when a reply arrives), so at call time they generally do not
+  share a root to derive from. Replaced with a per-call secret from each side,
+  sent only inside the ratchet, which keeps the property T-15 actually needs
+  (no key from DTLS or a server) and adds per-direction keys. Caught while
+  writing the key schedule, before any call code existed. The same work added
+  R-8: VP8 header bytes that must stay readable for RTP.

@@ -1,11 +1,39 @@
 # Cryptographic inventory
 
 **Project:** `ephemera`
-**Version:** 0.1
-**Status:** Proposed. Not normative. Reflects commit `212ed77` (2026-09-07).
+**Version:** 0.2
+**Status:** Not normative. Sections 2 to 5 are the audit as taken at commit `212ed77` (2026-09-07) and are kept as a record. Section 0 tracks what has changed since.
 **Companion documents:** `PROTOCOL.md` v0.3 (`§`), `THREAT-MODEL.md` v0.3 (`G-*`, `T-*`, `TA-*`, `ADV-*`, `R-*`).
 
 Every change proposed here lands in `PROTOCOL.md` and `THREAT-MODEL.md` first, then in code. This document records where cryptography is used today, how each piece holds up against a cryptographically relevant quantum computer (CRQC), and what to do about it.
+
+---
+
+## 0. Status since the audit
+
+ADR-001 (§6) is **accepted and implemented** in `2a94f0b`: PQXDH with ML-KEM-768, no classical fallback, cross-checked against a second ML-KEM implementation.
+
+| Finding | Status | Where |
+|---|---|---|
+| F-1 DH buffers reallocate and strand key material | Fixed. `agree()` returns a zeroising value and the IKM buffer is allocated once at its maximum size | `28b8dbc` |
+| F-2 Non-strict Ed25519 verification | Fixed. `verify_strict` everywhere; weak keys rejected at registration | `28b8dbc` |
+| F-3 Ratchet DH skips the all-zero check | Fixed. Every DH goes through `agree()` | `28b8dbc` |
+| F-4 `ephemera_auth_v1` missing from the spec | Fixed. In PROTOCOL.md §10.1; one server constant per context string | `28b8dbc` |
+| F-5 No CI behind T-20 | Fixed. fmt, clippy, tests, cargo-deny and cargo-audit block every push; a web job builds the wasm32 client and runs the SFrame worker tests | `28b8dbc`, `28664f8` |
+| F-6 AES-GCM in TA-3 with no consumer | Resolved. Now used for client state at rest (PROTOCOL.md §14.2) and SFrame call media (§13) | `28664f8` |
+| F-7 `subtle` declared, never used | Fixed. Removed | `28b8dbc` |
+| F-8 `mint.rs` writes plaintext keys | Fixed. Header warning; dev only | `28b8dbc` |
+| F-9 Database TLS lacks the hybrid group | Open. Local link; revisit when Postgres leaves the host | |
+
+Primitives added since the audit:
+
+| Primitive | Crate | Used in | Quantum |
+|---|---|---|---|
+| ML-KEM-768 | `libcrux-ml-kem` 0.0.12 | PQXDH (§4) | Holds |
+| AES-256-GCM | WebCrypto, non-extractable key | Client state and history at rest (§14.2) | Holds |
+| AES-128-GCM, SFrame 0x0004 | WebCrypto in the media worker; key schedule in `core/sframe.rs` | Call media (§13) | Holds as a cipher. The call secret travels inside the ratchet, so media is as HNDL-exposed as the session (R-6) |
+| HMAC-SHA-1 | `hmac` + `sha1` | TURN REST credentials (T-16) | Holds. Authenticates relay use only; protects no content |
+| SHA-512 | `sha2` | Safety numbers (§9), now implemented | Holds |
 
 ---
 

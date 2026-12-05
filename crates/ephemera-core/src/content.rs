@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 pub const TYPE_TEXT: u8 = 0x01;
 /// Attachment descriptor (7.1).
 pub const TYPE_ATTACHMENT: u8 = 0x02;
-/// Call signalling (PROTOCOL.md 11).
+/// Call signalling (PROTOCOL.md 13.1).
 pub const TYPE_CALL: u8 = 0x03;
 /// Receipt (7.2).
 pub const TYPE_RECEIPT: u8 = 0x04;

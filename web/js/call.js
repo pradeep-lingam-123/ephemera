@@ -1,4 +1,4 @@
-// 1:1 audio and video calls (PROTOCOL.md 9).
+// 1:1 audio and video calls (PROTOCOL.md 13).
 //
 // Signalling rides in ordinary ratchet-encrypted envelopes as content type
 // 0x03, so the relay sees only that the two of you exchanged some messages.
@@ -156,7 +156,7 @@ export class Calls {
       if (t) this.#transform(t.receiver, 'recv', track.kind);
     }
     // VP8 only: the worker knows how many VP8 header bytes the RTP layer
-    // needs in clear (PROTOCOL.md 9.4). Other codecs would get it wrong.
+    // needs in clear (PROTOCOL.md 13.4). Other codecs would get it wrong.
     if (c.video && RTCRtpReceiver.getCapabilities) {
       const codecs = RTCRtpReceiver.getCapabilities('video').codecs
         .filter((x) => /^video\/(VP8|rtx)$/i.test(x.mimeType));

@@ -246,7 +246,7 @@ fn random<const N: usize>() -> Vec<u8> {
     b
 }
 
-/// A fresh call id (PROTOCOL.md 9.2).
+/// A fresh call id (PROTOCOL.md 13.2).
 #[wasm_bindgen(js_name = newCallId)]
 pub fn new_call_id() -> Vec<u8> {
     random::<{ ephemera_core::sframe::CALL_ID_LEN }>()
