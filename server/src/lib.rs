@@ -21,10 +21,23 @@ pub mod storage;
 pub mod sweep;
 
 use axum::extract::DefaultBodyLimit;
+use axum::http::{header, HeaderValue};
 use axum::routing::{get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
+
+/// Content-Security-Policy for the web client. An XSS in an end-to-end
+/// encrypted web app hands the attacker every key, so the policy allows only
+/// same-origin scripts, WebAssembly compilation, same-origin connections and
+/// `blob:` media for decrypted attachments. No inline script, no eval, no
+/// third-party anything, and the app cannot be framed.
+pub const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
+    worker-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; \
+    connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; \
+    frame-ancestors 'none'";
 
 use std::sync::Arc;
 
@@ -70,7 +83,7 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/blobs", post(routes::blobs::upload))
         .layer(DefaultBodyLimit::disable())
         .layer(RequestBodyLimitLayer::new(max_blob));
-    Router::new()
+    let mut router = Router::new()
         .route("/health/live", get(routes::health::live))
         .route("/health/ready", get(routes::health::ready))
         .route("/v1/auth/challenge", post(routes::auth::challenge))
@@ -81,8 +94,29 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/keys/:username", get(routes::keys::bundle))
         .route("/v1/blobs/:blob_id", get(routes::blobs::fetch))
         .route("/v1/ws", get(routes::ws::handler))
+        .route("/v1/turn", get(routes::turn::credentials))
         .layer(RequestBodyLimitLayer::new(max_body))
-        .merge(blobs)
+        .merge(blobs);
+    if let Some(dir) = &state.config.web_dir {
+        router = router.fallback_service(ServeDir::new(dir));
+    }
+    router
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CSP),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static("camera=(self), microphone=(self), geolocation=()"),
+        ))
         // TraceLayer logs method, path, and status. It MUST NOT be configured
         // to log bodies or headers: that would defeat T-19 in one line.
         .layer(TraceLayer::new_for_http())

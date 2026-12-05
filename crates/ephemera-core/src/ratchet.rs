@@ -12,7 +12,7 @@ use ed25519_dalek::VerifyingKey;
 use ephemera_wire::RatchetMessage;
 use rand_core::OsRng;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use web_time::{SystemTime, UNIX_EPOCH};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize;
 
@@ -23,6 +23,22 @@ pub const MAX_STORED_SKIPPED: usize = 2000;
 
 /// Key identifying a stored skipped message key.
 pub type SkipId = ([u8; 32], u32);
+
+/// How long a skipped message key is kept (PROTOCOL.md 5.5).
+pub const SKIPPED_KEY_TTL_SECS: u64 = 7 * 24 * 3600;
+
+/// Wall-clock seconds since the Unix epoch.
+///
+/// Skipped keys are stamped with wall-clock time rather than a monotonic
+/// `Instant` so the stamp survives being persisted and restored, and because
+/// `Instant` does not exist on `wasm32-unknown-unknown`. A user who moves
+/// their own clock can only change how long their own skipped keys live.
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 /// Lifecycle of a session — PROTOCOL.md 5.7.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,8 +80,9 @@ pub struct SessionState {
     pub n_recv: u32,
     /// Length of the previous sending chain.
     pub pn: u32,
-    /// Message keys derived but not yet consumed, for out-of-order delivery.
-    pub skipped: HashMap<SkipId, (MessageKey, Instant)>,
+    /// Message keys derived but not yet consumed, for out-of-order delivery,
+    /// each with the wall-clock second it was stored.
+    pub skipped: HashMap<SkipId, (MessageKey, u64)>,
 }
 
 impl Drop for SessionState {
@@ -191,17 +208,18 @@ impl SessionState {
             return Err(Error::SkipLimitExceeded(needed));
         }
 
+        let now = now_secs();
         let mut chain = ck.clone();
         for n in self.n_recv..target {
             let (next, mk) = kdf_ck(&chain);
-            self.skipped.insert((ratchet_pub, n), (mk, Instant::now()));
+            self.skipped.insert((ratchet_pub, n), (mk, now));
             chain = next;
         }
 
         self.ck_recv = Some(chain);
         self.n_recv = target;
         self.skipped
-            .retain(|_, (_, t)| t.elapsed() < Duration::from_secs(7 * 24 * 3600));
+            .retain(|_, (_, t)| now.saturating_sub(*t) < SKIPPED_KEY_TTL_SECS);
 
         while self.skipped.len() > MAX_STORED_SKIPPED {
             let oldest = self

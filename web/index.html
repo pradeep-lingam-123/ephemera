@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>ephemera</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <main id="app">
+    <section id="loading" class="centre">
+      <p>Loading…</p>
+    </section>
+
+    <section id="onboarding" class="centre" hidden>
+      <div class="card">
+        <h1>ephemera</h1>
+        <p class="lede">End-to-end encrypted 1:1 messages and calls. Your keys are generated here and never leave this device.</p>
+        <form id="signup">
+          <label for="username">Choose a username</label>
+          <input id="username" name="username" autocomplete="off" spellcheck="false"
+                 minlength="3" maxlength="32" pattern="[a-z0-9_.\-]{3,32}" required>
+          <p class="hint">3 to 32 characters: lowercase letters, digits, and _ . -</p>
+          <button type="submit" id="btn-signup">Create account</button>
+          <p class="error" id="signup-error" role="alert"></p>
+        </form>
+        <p class="hint">There is no password and no recovery. If you clear this browser's data, the account is gone.</p>
+      </div>
+    </section>
+
+    <section id="shell" hidden>
+      <aside id="sidebar">
+        <header>
+          <span id="me"></span>
+          <span id="status" class="status offline" title="Relay connection">offline</span>
+        </header>
+        <form id="new-chat">
+          <input id="new-chat-name" placeholder="Start a chat: username" autocomplete="off" spellcheck="false">
+          <button type="submit">Open</button>
+        </form>
+        <p class="error" id="new-chat-error" role="alert"></p>
+        <ul id="chats"></ul>
+      </aside>
+
+      <section id="conversation">
+        <div id="empty" class="centre"><p>Select a chat, or start one by username.</p></div>
+        <div id="chat" hidden>
+          <header id="conv-header">
+            <div>
+              <h2 id="peer-name"></h2>
+              <span id="peer-badge" class="badge"></span>
+            </div>
+            <div class="actions">
+              <button id="btn-safety" type="button">Safety number</button>
+              <button id="btn-call" type="button">Call</button>
+            </div>
+          </header>
+          <div id="banner" role="alert" hidden></div>
+          <ol id="messages"></ol>
+          <form id="composer">
+            <div class="options">
+              <label><input type="checkbox" id="opt-oneview"> View once</label>
+              <label>Disappear after
+                <select id="opt-ttl">
+                  <option value="0">off</option>
+                  <option value="30000">30 seconds</option>
+                  <option value="300000">5 minutes</option>
+                  <option value="3600000">1 hour</option>
+                </select>
+              </label>
+            </div>
+            <div class="row">
+              <button type="button" id="btn-attach" title="Attach a file">Attach</button>
+              <input type="file" id="file" hidden>
+              <button type="button" id="btn-audio" title="Record a voice note">Voice</button>
+              <button type="button" id="btn-video" title="Record a video note">Video</button>
+              <input id="text" autocomplete="off" placeholder="Message">
+              <button type="submit" id="btn-send">Send</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </section>
+
+    <dialog id="safety-dialog">
+      <h3>Safety number</h3>
+      <p>Compare this with <strong id="safety-peer"></strong> in person or over a channel you already trust. If every digit matches, nobody, including the relay, is in the middle.</p>
+      <pre id="safety-number"></pre>
+      <div class="actions">
+        <button id="btn-verify" type="button">They match: mark verified</button>
+        <button id="btn-safety-close" type="button">Close</button>
+      </div>
+    </dialog>
+
+    <div id="viewer" hidden>
+      <div class="viewer-body">
+        <p class="hint" id="viewer-note">Deleted after viewing. This app cannot stop the other person from photographing their screen.</p>
+        <div id="viewer-content"></div>
+        <button id="btn-viewer-close" type="button">Close and delete</button>
+      </div>
+    </div>
+
+    <div id="call-overlay" hidden>
+      <div class="call-body">
+        <p id="call-status"></p>
+        <video id="remote-video" autoplay playsinline></video>
+        <video id="local-video" autoplay playsinline muted></video>
+        <p class="hint" id="call-e2ee"></p>
+        <div class="actions">
+          <button id="btn-accept" type="button" hidden>Accept</button>
+          <button id="btn-hangup" type="button">Hang up</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

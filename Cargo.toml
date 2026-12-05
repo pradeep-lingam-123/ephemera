@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ephemera-core", "crates/ephemera-wire", "server"]
+members = ["crates/ephemera-core", "crates/ephemera-wire", "crates/ephemera-web", "server"]
 
 [workspace.package]
 version = "0.1.0"

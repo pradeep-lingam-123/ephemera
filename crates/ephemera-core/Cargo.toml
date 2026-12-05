@@ -17,10 +17,15 @@ x25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 chacha20poly1305.workspace = true
 libcrux-ml-kem.workspace = true
+# std::time::Instant and SystemTime panic on wasm32-unknown-unknown; web-time
+# re-exports std::time natively and uses the JS clock in the browser.
+web-time = "1"
 
 [dev-dependencies]
 # Second, independent ML-KEM implementation, used only to cross-check
 # libcrux in conformance test 13.
 ml-kem = { version = "=0.2.3", features = ["deterministic"] }
 hex.workspace = true
+# Reference AEAD for the SFrame test vector; the browser uses WebCrypto.
+aes-gcm = "0.10"
 x25519-dalek.workspace = true

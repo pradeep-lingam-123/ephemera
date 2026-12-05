@@ -14,11 +14,15 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod content;
 pub mod error;
+pub mod fingerprint;
 pub mod kdf;
 pub mod kem;
 pub mod keys;
+pub mod persist;
 pub mod ratchet;
+pub mod sframe;
 pub mod x3dh;
 
 pub use error::{Error, Result};

@@ -27,6 +27,14 @@ pub struct Relay {
 }
 
 pub async fn relay(db: PgPool) -> Relay {
+    relay_with(db, |_| {}).await
+}
+
+/// A relay with test defaults, then `tweak` applied to its config.
+pub async fn relay_with(
+    db: PgPool,
+    tweak: impl FnOnce(&mut ephemera_server::config::Config),
+) -> Relay {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -37,6 +45,7 @@ pub async fn relay(db: PgPool) -> Relay {
     config.max_blob = 4 * 1024 * 1024;
     config.turn_secret = Some("test-turn-secret".into());
     config.turn_urls = vec!["turn:turn.example.test:3478?transport=udp".into()];
+    tweak(&mut config);
     let state = AppState::new(db.clone(), blobs, config);
     tokio::spawn(async move {
         axum::serve(listener, app(state)).await.expect("serve");

@@ -1,0 +1,27 @@
+[package]
+name = "ephemera-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Browser client core: ephemera-core compiled to WebAssembly, plus account and session management."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ephemera-core = { path = "../ephemera-core" }
+ephemera-wire.workspace = true
+ed25519-dalek.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen = "0.2"
+rand_core.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The browser's crypto.getRandomValues as the OS random source.
+getrandom = { version = "0.2", features = ["js"] }

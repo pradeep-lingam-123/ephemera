@@ -18,7 +18,7 @@ ephemera-wire.workspace = true
 
 axum = { version = "0.7", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
-tower-http = { version = "0.5", features = ["trace", "limit"] }
+tower-http = { version = "0.5", features = ["trace", "limit", "fs", "set-header"] }
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio-rustls", "postgres", "macros", "migrate", "uuid", "chrono",
 ] }
@@ -33,6 +33,8 @@ rand_core.workspace = true
 base64 = "0.22"
 hex.workspace = true
 sha2.workspace = true
+hmac.workspace = true
+sha1 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 object_store = { version = "0.12", features = ["aws"] }
 bytes = "1"

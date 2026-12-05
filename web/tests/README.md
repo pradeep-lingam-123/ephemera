@@ -1,0 +1,46 @@
+# Web client tests
+
+## Unit: SFrame in the media worker
+
+```sh
+node --test web/tests/sframe.test.mjs
+```
+
+Runs `web/js/sframe.js` against the RFC 9605 Appendix C vector, the same
+vector the Rust key schedule is checked against in `ephemera-core::sframe`.
+Runs in CI.
+
+## End to end: two browsers, one relay, one TURN server
+
+Alice and Bob each get their own browser context (own IndexedDB, keys and
+WebSocket) and talk only through the relay. The run covers first contact
+over PQXDH, receipts, safety numbers, an encrypted attachment, view-once,
+disappearing messages, a reload from encrypted storage, and a video call that
+must connect through TURN only with every frame passing through SFrame.
+
+1. Build the client: `web/build.sh` (or `web\build.ps1` on Windows).
+2. Start a TURN server. With coturn on one machine:
+
+   ```sh
+   turnserver -n --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 \
+     --listening-port=3478 --min-port=49160 --max-port=49300 \
+     --use-auth-secret --static-auth-secret=e2e-turn-secret \
+     --realm=ephemera.test --allow-loopback-peers \
+     --no-tls --no-dtls --no-cli --fingerprint
+   ```
+
+   `--allow-loopback-peers` is only for this single-machine test.
+
+3. Start the relay serving the client:
+
+   ```sh
+   DATABASE_URL=postgres://ephemera:devonly@127.0.0.1:5432/ephemera \
+   BIND=127.0.0.1:8090 WEB_DIR=web TURN_SECRET=e2e-turn-secret \
+   TURN_URLS='turn:127.0.0.1:3478?transport=udp' \
+   cargo run -p ephemera-server
+   ```
+
+4. Run: `pip install playwright && playwright install chromium`, then
+   `python3 web/tests/e2e.py http://127.0.0.1:8090`.
+
+Screenshots of each stage go to `$E2E_SHOTS` (default: a temp folder).

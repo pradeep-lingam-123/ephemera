@@ -5,4 +5,5 @@ pub mod auth;
 pub mod blobs;
 pub mod health;
 pub mod keys;
+pub mod turn;
 pub mod ws;
