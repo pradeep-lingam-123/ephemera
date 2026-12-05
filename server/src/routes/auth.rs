@@ -34,11 +34,15 @@ pub struct VerifyRequest {
     pub signature: String,
 }
 
-/// The authenticated account.
+/// The authenticated account and its session token.
 #[derive(Serialize)]
 pub struct VerifyResponse {
     /// Account identifier.
     pub account_id: String,
+    /// Opaque session token for `Authorization: Bearer` (PROTOCOL.md 10.2).
+    pub token: String,
+    /// Seconds until the token expires.
+    pub expires_in: i64,
 }
 
 /// Issue a challenge. Succeeds whether or not the username exists (T-21).
@@ -52,7 +56,7 @@ pub async fn challenge(
     }))
 }
 
-/// Exchange a signed challenge for the caller's account id.
+/// Exchange a signed challenge for a session token.
 pub async fn verify(
     State(state): State<AppState>,
     Json(req): Json<VerifyRequest>,
@@ -72,8 +76,11 @@ pub async fn verify(
         .map_err(|_| ApiError::BadRequest)?;
 
     let caller = auth::verify_challenge(&state, &nonce, &Signature::from_bytes(&sig_bytes)).await?;
+    let issued = auth::issue_token(&state, caller.account_id).await?;
 
     Ok(Json(VerifyResponse {
         account_id: caller.account_id.to_string(),
+        token: issued.token,
+        expires_in: issued.expires_in,
     }))
 }

@@ -14,11 +14,21 @@ pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Delete every expired row once. Returns the number of rows removed.
 pub async fn run_once(state: &AppState) -> Result<u64, sqlx::Error> {
-    let challenges = sqlx::query("DELETE FROM auth_challenges WHERE expires_at <= now()")
-        .execute(&state.db)
-        .await?
-        .rows_affected();
-    Ok(challenges)
+    let mut removed = 0;
+    for sql in [
+        "DELETE FROM auth_challenges WHERE expires_at <= now()",
+        "DELETE FROM auth_tokens WHERE expires_at <= now()",
+        // Signed prekeys: keep the newest, plus any superseded one for 7 days
+        // so in-flight bundles still work (PROTOCOL.md 3.2).
+        "DELETE FROM signed_prekeys s
+          WHERE s.created_at < now() - interval '7 days'
+            AND EXISTS (SELECT 1 FROM signed_prekeys n
+                         WHERE n.account_id = s.account_id
+                           AND n.created_at > s.created_at)",
+    ] {
+        removed += sqlx::query(sql).execute(&state.db).await?.rows_affected();
+    }
+    Ok(removed)
 }
 
 /// Start the sweeper as a background task.

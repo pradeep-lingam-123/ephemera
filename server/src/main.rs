@@ -25,7 +25,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::migrate!("./migrations").run(&db).await?;
     tracing::info!("migrations applied");
 
-    let state = AppState { db };
+    let state = AppState::new(db);
     sweep::spawn(state.clone());
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;

@@ -14,6 +14,7 @@
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod limits;
 pub mod routes;
 pub mod sweep;
 
@@ -22,11 +23,25 @@ use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
+use std::sync::Arc;
+
 /// Shared handler state.
 #[derive(Clone)]
 pub struct AppState {
     /// Postgres connection pool.
     pub db: sqlx::PgPool,
+    /// Per-account rate limits.
+    pub limits: Arc<limits::RateLimiter>,
+}
+
+impl AppState {
+    /// State over a connection pool, with fresh in-memory limiters.
+    pub fn new(db: sqlx::PgPool) -> Self {
+        AppState {
+            db,
+            limits: Arc::new(limits::RateLimiter::default()),
+        }
+    }
 }
 
 /// Build the relay's router. Kept separate from `main` so tests can drive the

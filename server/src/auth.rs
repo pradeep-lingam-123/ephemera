@@ -5,9 +5,21 @@
 //! no password and no recoverable credential anywhere in the system.
 //!
 //! The server verifies signatures. It never holds a private key.
+//!
+//! A successful verification returns a short-lived opaque session token
+//! (PROTOCOL.md 10.2). Only its SHA-256 is stored. Protected routes take a
+//! [`Caller`] argument, which axum fills from the `Authorization: Bearer`
+//! header, or for WebSockets from a `bearer.<token>` subprotocol, because
+//! browsers cannot set headers on a WebSocket and a query string would end up
+//! in access logs (T-19).
 
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 use rand_core::{OsRng, RngCore};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -28,11 +40,117 @@ pub const CTX_IKDH: &[u8] = b"ephemera_ikdh_v1";
 /// How long an issued challenge remains valid.
 pub const CHALLENGE_TTL_SECS: i64 = 60;
 
+/// How long a session token remains valid. There is no refresh: the client
+/// signs a fresh challenge (PROTOCOL.md 10.2).
+pub const TOKEN_TTL_SECS: i64 = 15 * 60;
+
+/// Prefix of the WebSocket subprotocol that carries a token.
+pub const WS_BEARER_PREFIX: &str = "bearer.";
+
+/// The WebSocket subprotocol the server agrees to.
+pub const WS_PROTOCOL: &str = "ephemera.v1";
+
 /// An authenticated caller.
 #[derive(Debug, Clone, Copy)]
 pub struct Caller {
     /// The authenticated account.
     pub account_id: Uuid,
+    /// When the presenting token expires. A WebSocket closes at this instant,
+    /// so a connection never outlives its token (PROTOCOL.md 10.2).
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// A freshly issued session token.
+pub struct IssuedToken {
+    /// The token to hand to the client, base64url without padding.
+    pub token: String,
+    /// Seconds until expiry.
+    pub expires_in: i64,
+}
+
+/// Issue a session token for `account_id`. The plaintext token is returned
+/// once and never stored.
+pub async fn issue_token(state: &AppState, account_id: Uuid) -> ApiResult<IssuedToken> {
+    let mut token = [0u8; 32];
+    OsRng.fill_bytes(&mut token);
+    let hash = Sha256::digest(token);
+
+    sqlx::query(
+        "INSERT INTO auth_tokens (token_hash, account_id, expires_at)
+         VALUES ($1, $2, now() + make_interval(secs => $3))",
+    )
+    .bind(&hash[..])
+    .bind(account_id)
+    .bind(TOKEN_TTL_SECS as f64)
+    .execute(&state.db)
+    .await?;
+
+    Ok(IssuedToken {
+        token: URL_SAFE_NO_PAD.encode(token),
+        expires_in: TOKEN_TTL_SECS,
+    })
+}
+
+/// Look up a presented token. Hashes it and finds the row by hash: there is
+/// no way to recover a token from the table, which is the point.
+///
+/// An expired row is deleted on lookup, as well as by the sweeper.
+pub async fn verify_token(state: &AppState, presented: &str) -> ApiResult<Caller> {
+    let raw = URL_SAFE_NO_PAD
+        .decode(presented)
+        .map_err(|_| ApiError::Unauthorised)?;
+    if raw.len() != 32 {
+        return Err(ApiError::Unauthorised);
+    }
+    let hash = Sha256::digest(&raw);
+
+    sqlx::query("DELETE FROM auth_tokens WHERE token_hash = $1 AND expires_at <= now()")
+        .bind(&hash[..])
+        .execute(&state.db)
+        .await?;
+
+    let row = sqlx::query(
+        "SELECT account_id, expires_at FROM auth_tokens
+          WHERE token_hash = $1 AND expires_at > now()",
+    )
+    .bind(&hash[..])
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(ApiError::Unauthorised)?;
+
+    Ok(Caller {
+        account_id: row.get("account_id"),
+        expires_at: row.get("expires_at"),
+    })
+}
+
+/// Extract a bearer token from the `Authorization` header, or failing that
+/// from a `bearer.<token>` entry in `Sec-WebSocket-Protocol`.
+pub fn bearer_token(parts: &Parts) -> Option<String> {
+    if let Some(v) = parts.headers.get(axum::http::header::AUTHORIZATION) {
+        let v = v.to_str().ok()?;
+        return v.strip_prefix("Bearer ").map(|t| t.trim().to_string());
+    }
+    let protocols = parts
+        .headers
+        .get(axum::http::header::SEC_WEBSOCKET_PROTOCOL)?;
+    protocols
+        .to_str()
+        .ok()?
+        .split(',')
+        .map(str::trim)
+        .find_map(|p| p.strip_prefix(WS_BEARER_PREFIX))
+        .map(str::to_string)
+}
+
+#[axum::async_trait]
+impl FromRequestParts<AppState> for Caller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        let token = bearer_token(parts).ok_or(ApiError::Unauthorised)?;
+        verify_token(state, &token).await
+    }
 }
 
 /// Issue a fresh challenge for `username`.
@@ -97,7 +215,10 @@ pub async fn verify_challenge(
     vk.verify_strict(&msg, signature)
         .map_err(|_| ApiError::Unauthorised)?;
 
-    Ok(Caller { account_id })
+    Ok(Caller {
+        account_id,
+        expires_at: chrono::Utc::now(),
+    })
 }
 
 /// Parse a 32-byte Ed25519 public key, rejecting small-order ("weak") keys.

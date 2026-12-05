@@ -440,12 +440,16 @@ The relay stores and forwards. It performs no cryptographic operation on user co
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/v1/accounts` | Register; publishes `RegistrationBundle` |
-| `POST` | `/v1/keys/prekeys` | Upload SPK and a batch of OPKs |
-| `GET` | `/v1/keys/{username}` | Fetch a `PreKeyBundle`; consumes one OPK |
-| `GET` | `/v1/keys/count` | Remaining OPK count, drives replenishment |
+| `POST` | `/v1/auth/challenge` | Issue a 60-second nonce (§10.1) |
+| `POST` | `/v1/auth/verify` | Exchange a signed nonce for a session token (§10.2) |
+| `POST` | `/v1/keys/prekeys` | Upload any of: SPK, OPKs, last-resort PQ prekey, one-time PQ prekeys |
+| `GET` | `/v1/keys/{username}` | Fetch a `PreKeyBundle`; consumes one OPK and one one-time PQ prekey where available |
+| `GET` | `/v1/keys/count` | Remaining one-time prekeys of each kind, drives replenishment |
 | `WS` | `/v1/ws` | Bidirectional envelope stream |
 | `POST` | `/v1/blobs` | Upload attachment ciphertext, returns `blob_id` |
 | `GET` | `/v1/blobs/{blob_id}` | Retrieve; atomic consume for one-view (§8.1) |
+
+Every route except registration, the two authentication routes and the health checks requires a session token. Bundle fetches are rate-limited per caller (T-2). The relay verifies every prekey signature on upload against the caller's `IK_sig` and stores nothing from a request that contains a bad one; like the registration check, this keeps unusable rows out of the database and is not a guarantee clients may rely on (T-1).
 
 ### 10.1 Authentication
 
