@@ -5,7 +5,11 @@ members = ["crates/ephemera-core", "crates/ephemera-wire", "crates/ephemera-web"
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+# object_store 0.14 needs 1.85.
+rust-version = "1.85"
+# Never published to crates.io. cargo-deny treats unpublished crates as
+# private: no licence field needed, path dependencies allowed.
+publish = false
 
 [workspace.dependencies]
 ephemera-wire = { path = "crates/ephemera-wire" }

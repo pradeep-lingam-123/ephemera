@@ -48,6 +48,12 @@ envelopes of identical length, and that a non-zero padding byte is rejected.
 
 ## After that
 
+- **Make CI blocking.** Turn on branch protection for `main` requiring the
+  rust, web, deploy and supply-chain jobs. The supply-chain job failed on
+  every push for weeks and nothing stopped a merge (CRYPTO-INVENTORY.md F-10).
+- **Retire the dalek exception.** Move to curve25519-dalek 5 (x25519-dalek 3,
+  ed25519-dalek 3) and delete RUSTSEC-2026-0620 from `deny.toml` and
+  `.cargo/audit.toml`.
 - **Pull and pin the images.** `deploy/stack.yml` and `relay.Dockerfile`
   have not been built yet (no Docker Hub access where they were written).
   Build once on a real host and pin every image to its digest.

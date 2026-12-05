@@ -24,6 +24,7 @@ ADR-001 (§6) is **accepted and implemented** in `2a94f0b`: PQXDH with ML-KEM-76
 | F-7 `subtle` declared, never used | Fixed. Removed | `28b8dbc` |
 | F-8 `mint.rs` writes plaintext keys | Fixed. Header warning; dev only | `28b8dbc` |
 | F-9 Database TLS lacks the hybrid group | Open. Local link; revisit when Postgres leaves the host | |
+| F-10 The cargo-deny job had failed on every push since it was added: rustls (four advisories, including a ServerHello downgrade to classical key exchange), rustls-webpki, webpki-roots, tokio, url, quick-xml, a yanked crate, and policy errors for our own unlicensed crates. T-20 calls the check blocking, but nothing enforced that | Fixed. Patched versions throughout (object_store 0.12 to 0.14 for quick-xml); crates marked `publish = false`. Two exceptions, each with its reason in `deny.toml`: curve25519-dalek's AVX-512 bug (backend not compiled on stable or wasm32) and chrono being unmaintained (required by sqlx and object_store). Branch protection is still needed for "blocking" to be true | this branch |
 
 Primitives added since the audit:
 

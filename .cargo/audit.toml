@@ -1,0 +1,7 @@
+# cargo-audit's copy of the exceptions in deny.toml, where each one is
+# explained. Keep the two lists identical.
+[advisories]
+ignore = [
+    "RUSTSEC-2026-0620", # curve25519-dalek AVX-512: backend not compiled here
+    "RUSTSEC-2026-0543", # chrono unmaintained: required by sqlx and object_store
+]

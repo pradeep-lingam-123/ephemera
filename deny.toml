@@ -6,10 +6,26 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Every exception names the advisory, why it does not apply, and when to
+# remove it. Reviewed 2026-12-05.
+ignore = [
+    # curve25519-dalek AVX-512 scalar multiplication bug. In 4.x the AVX-512
+    # backend is only compiled on a nightly toolchain and selected at runtime
+    # on AVX-512 IFMA CPUs. Native builds use stable (CI, relay.Dockerfile),
+    # and wasm32 has no AVX-512. The fix is in 5.x, which needs
+    # x25519-dalek 3 and ed25519-dalek 3: remove this when they are adopted.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend not compiled: stable toolchain and wasm32 only" },
+    # chrono is unmaintained, with no known vulnerability. sqlx and
+    # object_store both depend on it, so dropping our direct use would not
+    # remove it. Remove when they move off it.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability; required by sqlx and object_store" },
+]
 
 [licenses]
 version = 2
 confidence-threshold = 0.9
+# Our own crates are publish = false and carry no licence yet.
+private = { ignore = true }
 allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
@@ -33,6 +49,9 @@ license-files = []
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Path dependencies between our own unpublished crates are not wildcards
+# from a supply-chain point of view.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

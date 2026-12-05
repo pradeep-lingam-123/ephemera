@@ -3,6 +3,7 @@ name = "ephemera-server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 description = "Store-and-forward relay. Handles no key material and cannot decrypt anything it stores."
 
 # NOTE: this crate deliberately does NOT depend on `ephemera-core`.
@@ -36,7 +37,7 @@ sha2.workspace = true
 hmac.workspace = true
 sha1 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-object_store = { version = "0.12", features = ["aws"] }
+object_store = { version = "0.14", features = ["aws"] }
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 

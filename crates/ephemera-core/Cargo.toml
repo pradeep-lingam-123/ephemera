@@ -3,6 +3,7 @@ name = "ephemera-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 description = "X3DH and Double Ratchet for the ephemera protocol. Synchronous, no I/O."
 
 [dependencies]
