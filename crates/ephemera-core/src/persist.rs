@@ -16,14 +16,16 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::kdf::{ChainKey, MessageKey, RootKey};
+use crate::kdf::{ChainKey, HeaderKey, MessageKey, RootKey};
 use crate::kem::{self, KemPublicKey, KemSecretKey};
 use crate::keys::{IdentityKeyPair, OneTimePreKey, PqKind, PqPreKey, SignedPreKey};
 use crate::ratchet::{SessionPhase, SessionState};
 use crate::x3dh::ReplayGuard;
 
-/// Format version of every record written here.
-pub const STATE_VERSION: u8 = 1;
+/// Format version of every record written here. Version 2 added header
+/// keys to sessions and the relay key and sender certificate to accounts
+/// (PROTOCOL.md 14.1). Version 1 is rejected: nothing was deployed.
+pub const STATE_VERSION: u8 = 2;
 
 /// Append-only byte writer.
 #[derive(Default)]
@@ -163,12 +165,16 @@ pub fn encode_session(s: &SessionState) -> Zeroizing<Vec<u8>> {
     w.opt32(s.remote_ratchet_pub.as_ref().map(|k| k.as_bytes()));
     w.opt32(s.ck_send.as_ref().map(|k| &k.0));
     w.opt32(s.ck_recv.as_ref().map(|k| &k.0));
+    w.opt32(s.hk_send.as_ref().map(|k| &k.0));
+    w.opt32(s.nhk_send.as_ref().map(|k| &k.0));
+    w.opt32(s.hk_recv.as_ref().map(|k| &k.0));
+    w.opt32(s.nhk_recv.as_ref().map(|k| &k.0));
     w.u32(s.n_send);
     w.u32(s.n_recv);
     w.u32(s.pn);
     w.u32(s.skipped.len() as u32);
-    for ((pubkey, n), (mk, ts)) in &s.skipped {
-        w.raw(pubkey);
+    for ((hk, n), (mk, ts)) in &s.skipped {
+        w.raw(&hk.0);
         w.u32(*n);
         w.raw(&mk.0);
         w.u64(*ts);
@@ -193,6 +199,10 @@ pub fn decode_session(bytes: &[u8]) -> Result<SessionState> {
     let remote_ratchet_pub = r.opt32()?.map(PublicKey::from);
     let ck_send = r.opt32()?.map(ChainKey);
     let ck_recv = r.opt32()?.map(ChainKey);
+    let hk_send = r.opt32()?.map(HeaderKey);
+    let nhk_send = r.opt32()?.map(HeaderKey);
+    let hk_recv = r.opt32()?.map(HeaderKey);
+    let nhk_recv = r.opt32()?.map(HeaderKey);
     let n_send = r.u32()?;
     let n_recv = r.u32()?;
     let pn = r.u32()?;
@@ -202,11 +212,11 @@ pub fn decode_session(bytes: &[u8]) -> Result<SessionState> {
     }
     let mut skipped = HashMap::with_capacity(count);
     for _ in 0..count {
-        let pubkey: [u8; 32] = r.arr()?;
+        let hk = HeaderKey(r.arr()?);
         let n = r.u32()?;
         let mk = MessageKey(r.arr()?);
         let ts = r.u64()?;
-        skipped.insert((pubkey, n), (mk, ts));
+        skipped.insert((hk, n), (mk, ts));
     }
     r.done()?;
     Ok(SessionState {
@@ -219,6 +229,10 @@ pub fn decode_session(bytes: &[u8]) -> Result<SessionState> {
         remote_ratchet_pub,
         ck_send,
         ck_recv,
+        hk_send,
+        nhk_send,
+        hk_recv,
+        nhk_recv,
         n_send,
         n_recv,
         pn,
@@ -364,7 +378,7 @@ mod tests {
             pq_pub: pq.public.clone(),
             pq_sig: pq.signature,
         };
-        let (sk_a, init) = x3dh::initiate(&alice, &bundle).unwrap();
+        let (sk_a, init, _) = x3dh::initiate(&alice, &bundle).unwrap();
         let sk_b = x3dh::respond(&bob, &spk, None, &pq, &alice.public().dh, &init).unwrap();
         let ad = x3dh::associated_data(&alice.public().sign, &bob.public().sign);
         let mut a = SessionState::initiator(sk_a, ad, bob.public().sign, spk.public()).unwrap();

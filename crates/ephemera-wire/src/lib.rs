@@ -11,17 +11,21 @@
 pub const MAGIC: [u8; 4] = *b"EPHM";
 /// Protocol version this crate encodes and accepts. Version 2 added the
 /// ML-KEM ciphertext to `PreKeyEnvelope` (PROTOCOL.md 6.2). Version 3 added
-/// the initiator's identity binding signature, without which a relay could
-/// pair someone else's signing key with its own agreement key (T-27).
-/// Older envelopes are rejected outright, so no peer can be talked into
-/// either weaker handshake (T-24).
-pub const VERSION: u8 = 0x03;
+/// the initiator's identity binding signature (T-27). Version 4 seals the
+/// sender and encrypts ratchet headers (PROTOCOL.md 5.8, 15), so no field
+/// in clear identifies who sent an envelope. Older envelopes are rejected
+/// outright, so no peer can be talked into a weaker format (T-24).
+pub const VERSION: u8 = 0x04;
 /// Envelopes larger than this are rejected (PROTOCOL.md 6.4).
 pub const MAX_ENVELOPE: usize = 64 * 1024;
 /// Sentinel `opk_id` meaning no one-time prekey was available.
 pub const OPK_NONE: u32 = 0xFFFF_FFFF;
 /// Length of the ML-KEM-768 ciphertext carried in a `PreKeyEnvelope`.
 pub const PQ_CT_LEN: usize = 1088;
+/// Length of an encrypted ratchet header: nonce (24), header (40), tag (16).
+pub const ENC_HEADER_LEN: usize = 80;
+/// Length of the sealed sender block: nonce (24), block (234), tag (16).
+pub const SEALED_LEN: usize = 274;
 
 const HEADER_LEN: usize = 8;
 const TYPE_PREKEY: u8 = 0x01;
@@ -67,16 +71,10 @@ pub enum Envelope {
     Ratchet(RatchetMessage),
 }
 
-/// X3DH session-establishing envelope wrapping a complete `RatchetMessage`.
+/// PQXDH session-establishing envelope wrapping a complete `RatchetMessage`.
+/// The sender's identity is inside `sealed` (PROTOCOL.md 15.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreKeyEnvelope {
-    /// Initiator Ed25519 identity key.
-    pub ik_sig_a: [u8; 32],
-    /// Initiator X25519 agreement key.
-    pub ik_dh_a: [u8; 32],
-    /// Ed25519 signature by `ik_sig_a` over `CTX_IKDH || ik_dh_a`. Binds the
-    /// agreement key to the identity the responder pins (PROTOCOL.md 6.2).
-    pub ik_dh_sig: [u8; 64],
     /// Initiator ephemeral key.
     pub ek_a: [u8; 32],
     /// Signed prekey identifier used.
@@ -87,19 +85,18 @@ pub struct PreKeyEnvelope {
     pub pq_id: u32,
     /// ML-KEM-768 ciphertext.
     pub pq_ct: Box<[u8; PQ_CT_LEN]>,
+    /// Sealed sender block: certificate and identity binding signature.
+    pub sealed: Box<[u8; SEALED_LEN]>,
     /// The wrapped ratchet message.
     pub inner: RatchetMessage,
 }
 
-/// An ordinary Double Ratchet message.
+/// An ordinary Double Ratchet message. The header is encrypted
+/// (PROTOCOL.md 5.8); the relay sees only its length.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RatchetMessage {
-    /// Sender's current ratchet public key.
-    pub ratchet_pub: [u8; 32],
-    /// Length of the previous sending chain.
-    pub pn: u32,
-    /// Message number within the current chain.
-    pub n: u32,
+    /// Encrypted header: nonce, `ratchet_pub || pn || n`, tag.
+    pub enc_header: [u8; ENC_HEADER_LEN],
     /// AEAD ciphertext including tag.
     pub ciphertext: Vec<u8>,
 }
@@ -174,12 +171,7 @@ fn read_header(r: &mut Reader<'_>) -> Result<u8, WireError> {
 impl RatchetMessage {
     /// Encode to bytes including the 8-byte envelope header.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER_LEN + 44 + self.ciphertext.len());
-        write_header(&mut out, TYPE_RATCHET);
-        out.extend_from_slice(&self.ratchet_pub);
-        out.extend_from_slice(&self.pn.to_be_bytes());
-        out.extend_from_slice(&self.n.to_be_bytes());
-        out.extend_from_slice(&(self.ciphertext.len() as u32).to_be_bytes());
+        let mut out = self.ad_prefix_for(self.ciphertext.len());
         out.extend_from_slice(&self.ciphertext);
         out
     }
@@ -187,25 +179,26 @@ impl RatchetMessage {
     /// Bytes covered by the AEAD associated data, i.e. everything before the
     /// ciphertext (PROTOCOL.md 6.3). `AD_ident` is appended by the caller.
     pub fn ad_prefix(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER_LEN + 44);
+        self.ad_prefix_for(self.ciphertext.len())
+    }
+
+    /// The associated-data prefix for a ciphertext of `ct_len` bytes, for
+    /// use before the ciphertext exists.
+    pub fn ad_prefix_for(&self, ct_len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER_LEN + ENC_HEADER_LEN + 4 + ct_len);
         write_header(&mut out, TYPE_RATCHET);
-        out.extend_from_slice(&self.ratchet_pub);
-        out.extend_from_slice(&self.pn.to_be_bytes());
-        out.extend_from_slice(&self.n.to_be_bytes());
-        out.extend_from_slice(&(self.ciphertext.len() as u32).to_be_bytes());
+        out.extend_from_slice(&self.enc_header);
+        out.extend_from_slice(&(ct_len as u32).to_be_bytes());
         out
     }
 
     fn decode_body(r: &mut Reader<'_>) -> Result<Self, WireError> {
-        let ratchet_pub = r.key()?;
-        let pn = r.u32()?;
-        let n = r.u32()?;
+        let mut enc_header = [0u8; ENC_HEADER_LEN];
+        enc_header.copy_from_slice(r.take(ENC_HEADER_LEN)?);
         let ct_len = r.u32()? as usize;
         let ciphertext = r.take(ct_len)?.to_vec();
         Ok(RatchetMessage {
-            ratchet_pub,
-            pn,
-            n,
+            enc_header,
             ciphertext,
         })
     }
@@ -215,18 +208,23 @@ impl PreKeyEnvelope {
     /// Encode to bytes including the 8-byte envelope header.
     pub fn encode(&self) -> Vec<u8> {
         let inner = self.inner.encode();
-        let mut out = Vec::with_capacity(HEADER_LEN + 176 + PQ_CT_LEN + inner.len());
+        let mut out = self.seal_aad();
+        out.extend_from_slice(&self.sealed[..]);
+        out.extend_from_slice(&(inner.len() as u32).to_be_bytes());
+        out.extend_from_slice(&inner);
+        out
+    }
+
+    /// Every envelope byte before `sealed`: the associated data of the
+    /// sealed block (PROTOCOL.md 15.4), binding the clear fields to it.
+    pub fn seal_aad(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER_LEN + 44 + PQ_CT_LEN + SEALED_LEN + 4);
         write_header(&mut out, TYPE_PREKEY);
-        out.extend_from_slice(&self.ik_sig_a);
-        out.extend_from_slice(&self.ik_dh_a);
-        out.extend_from_slice(&self.ik_dh_sig);
         out.extend_from_slice(&self.ek_a);
         out.extend_from_slice(&self.spk_id.to_be_bytes());
         out.extend_from_slice(&self.opk_id.to_be_bytes());
         out.extend_from_slice(&self.pq_id.to_be_bytes());
         out.extend_from_slice(&self.pq_ct[..]);
-        out.extend_from_slice(&(inner.len() as u32).to_be_bytes());
-        out.extend_from_slice(&inner);
         out
     }
 }
@@ -252,16 +250,14 @@ impl Envelope {
         let env = match ty {
             TYPE_RATCHET => Envelope::Ratchet(RatchetMessage::decode_body(&mut r)?),
             TYPE_PREKEY => {
-                let ik_sig_a = r.key()?;
-                let ik_dh_a = r.key()?;
-                let mut ik_dh_sig = [0u8; 64];
-                ik_dh_sig.copy_from_slice(r.take(64)?);
                 let ek_a = r.key()?;
                 let spk_id = r.u32()?;
                 let opk_id = r.u32()?;
                 let pq_id = r.u32()?;
                 let mut pq_ct = Box::new([0u8; PQ_CT_LEN]);
                 pq_ct.copy_from_slice(r.take(PQ_CT_LEN)?);
+                let mut sealed = Box::new([0u8; SEALED_LEN]);
+                sealed.copy_from_slice(r.take(SEALED_LEN)?);
                 let inner_len = r.u32()? as usize;
                 let inner_bytes = r.take(inner_len)?;
                 let inner = match Envelope::decode(inner_bytes)? {
@@ -269,14 +265,12 @@ impl Envelope {
                     Envelope::PreKey(_) => return Err(WireError::BadType(TYPE_PREKEY)),
                 };
                 Envelope::PreKey(PreKeyEnvelope {
-                    ik_sig_a,
-                    ik_dh_a,
-                    ik_dh_sig,
                     ek_a,
                     spk_id,
                     opk_id,
                     pq_id,
                     pq_ct,
+                    sealed,
                     inner,
                 })
             }
@@ -286,5 +280,90 @@ impl Envelope {
             return Err(WireError::LengthMismatch);
         }
         Ok(env)
+    }
+}
+
+/// Domain separation for the relay's signature over a sender certificate.
+pub const CTX_CERT: &[u8] = b"ephemera_cert_v1";
+/// Sender certificate format version.
+pub const CERT_VERSION: u8 = 0x01;
+/// Largest encoded certificate: a 32-byte username. Certificates are padded
+/// to this inside the sealed block so the username's length never shows.
+pub const CERT_MAX: usize = 1 + 8 + 32 + 32 + 1 + 32 + 64;
+/// Longest username (PROTOCOL.md 2).
+pub const USERNAME_MAX: usize = 32;
+
+/// The relay's statement that `username` registered these identity keys
+/// (PROTOCOL.md 15.3). Format only: signing belongs to the relay and
+/// verification to the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SenderCertificate {
+    /// Unix seconds after which the relay no longer vouches for it.
+    pub expires_at: u64,
+    /// Ed25519 identity key.
+    pub ik_sig: [u8; 32],
+    /// X25519 identity key.
+    pub ik_dh: [u8; 32],
+    /// Registered username.
+    pub username: String,
+}
+
+impl SenderCertificate {
+    fn body(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(CERT_MAX);
+        out.push(CERT_VERSION);
+        out.extend_from_slice(&self.expires_at.to_be_bytes());
+        out.extend_from_slice(&self.ik_sig);
+        out.extend_from_slice(&self.ik_dh);
+        out.push(self.username.len() as u8);
+        out.extend_from_slice(self.username.as_bytes());
+        out
+    }
+
+    /// The bytes the relay signs: `CTX_CERT || body`.
+    pub fn signed_message(&self) -> Vec<u8> {
+        let mut out = CTX_CERT.to_vec();
+        out.extend_from_slice(&self.body());
+        out
+    }
+
+    /// `body || signature`.
+    pub fn encode(&self, signature: &[u8; 64]) -> Vec<u8> {
+        let mut out = self.body();
+        out.extend_from_slice(signature);
+        out
+    }
+
+    /// Parse `body || signature` from the start of `buf`, returning the
+    /// certificate, its signature and the bytes consumed. Rejects usernames
+    /// that are empty, too long or not UTF-8.
+    pub fn decode_prefix(buf: &[u8]) -> Result<(Self, [u8; 64], usize), WireError> {
+        let mut r = Reader::new(buf);
+        if r.u8()? != CERT_VERSION {
+            return Err(WireError::BadType(buf[0]));
+        }
+        let b = r.take(8)?;
+        let expires_at = u64::from_be_bytes(b.try_into().map_err(|_| WireError::LengthMismatch)?);
+        let ik_sig = r.key()?;
+        let ik_dh = r.key()?;
+        let len = r.u8()? as usize;
+        if len == 0 || len > USERNAME_MAX {
+            return Err(WireError::LengthMismatch);
+        }
+        let username = std::str::from_utf8(r.take(len)?)
+            .map_err(|_| WireError::LengthMismatch)?
+            .to_string();
+        let mut signature = [0u8; 64];
+        signature.copy_from_slice(r.take(64)?);
+        Ok((
+            SenderCertificate {
+                expires_at,
+                ik_sig,
+                ik_dh,
+                username,
+            },
+            signature,
+            r.pos,
+        ))
     }
 }

@@ -131,14 +131,43 @@ impl Client {
         .to_string())
     }
 
-    /// Decrypt an envelope (base64) the relay says came from `from`.
-    pub fn decrypt(&mut self, from: &str, envelope_b64: &str) -> Result<String, JsError> {
+    /// Decrypt an envelope (base64). The result's `from` is worked out from
+    /// the envelope itself; the relay does not say who sent it (15.5, 15.6).
+    pub fn decrypt(&mut self, envelope_b64: &str) -> Result<String, JsError> {
         use base64::Engine;
         let env = base64::engine::general_purpose::STANDARD
             .decode(envelope_b64)
             .map_err(|_| JsError::new("malformed"))?;
-        let r = self.inner.decrypt(from, &env).map_err(js)?;
+        let r = self.inner.decrypt(&env).map_err(js)?;
         serde_json::to_string(&r).map_err(|_| JsError::new("malformed"))
+    }
+
+    /// Pin the relay's certificate key (base64), or confirm it is unchanged.
+    #[wasm_bindgen(js_name = pinRelayKey)]
+    pub fn pin_relay_key(&mut self, key_b64: &str) -> Result<(), JsError> {
+        use base64::Engine;
+        let key = base64::engine::general_purpose::STANDARD
+            .decode(key_b64)
+            .map_err(|_| JsError::new("malformed"))?;
+        self.inner.pin_relay_key(&key).map_err(js)
+    }
+
+    /// Store our sender certificate (base64) from `/v1/certificate`.
+    #[wasm_bindgen(js_name = setCertificate)]
+    pub fn set_certificate(&mut self, cert_b64: &str, now_secs: f64) -> Result<(), JsError> {
+        use base64::Engine;
+        let cert = base64::engine::general_purpose::STANDARD
+            .decode(cert_b64)
+            .map_err(|_| JsError::new("malformed"))?;
+        self.inner
+            .set_certificate(&cert, now_secs as u64)
+            .map_err(js)
+    }
+
+    /// True when a new sender certificate should be fetched.
+    #[wasm_bindgen(js_name = needsCertificate)]
+    pub fn needs_certificate(&self, now_secs: f64) -> bool {
+        self.inner.needs_certificate(now_secs as u64)
     }
 
     /// Safety number with `peer`.

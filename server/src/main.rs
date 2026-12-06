@@ -30,7 +30,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => storage::local(&cfg.blob_dir)?,
     };
     let bind = cfg.bind.clone();
-    let state = AppState::new(db, blobs, cfg);
+    let relay_key = ephemera_server::certificates::load_or_create(&db).await?;
+    let state = AppState::new(db, blobs, cfg, relay_key);
     sweep::spawn(state.clone());
 
     let listener = tokio::net::TcpListener::bind(&bind).await?;

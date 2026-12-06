@@ -23,6 +23,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
 use crate::kdf::{RootKey, INFO_PQXDH};
+
+/// Domain separation for the sealed-sender key (PROTOCOL.md 15.4).
+pub const INFO_SEAL: &[u8] = b"ephemera_seal_v1";
+
+/// The key that seals the sender block of a first message.
+pub type SealKey = Zeroizing<[u8; 32]>;
 use crate::kem::{self, KemCiphertext};
 use crate::keys::{
     IdentityKeyPair, OneTimePreKey, PqKind, PqPreKey, PreKeyBundle, SignedPreKey, OPK_NONE,
@@ -85,6 +91,45 @@ pub fn derive_sk(ikm: &[u8]) -> RootKey {
     root
 }
 
+/// `k_seal = HKDF(F || DH2 || DH3 [|| DH4] || SS, info = "ephemera_seal_v1")`
+/// (PROTOCOL.md 15.4): the parts of PQXDH the responder can compute before
+/// knowing who the initiator is.
+fn derive_seal(dh2: &[u8; 32], dh3: &[u8; 32], dh4: Option<&[u8; 32]>, ss: &[u8]) -> SealKey {
+    let mut ikm = ikm_buffer();
+    ikm.extend_from_slice(dh2);
+    ikm.extend_from_slice(dh3);
+    if let Some(dh4) = dh4 {
+        ikm.extend_from_slice(dh4);
+    }
+    ikm.extend_from_slice(ss);
+    debug_assert!(ikm.capacity() == IKM_MAX, "buffer must not reallocate");
+    let hk = Hkdf::<Sha256>::new(Some(&[0u8; 32]), &ikm);
+    let mut k = Zeroizing::new([0u8; 32]);
+    hk.expand(INFO_SEAL, k.as_mut())
+        .expect("32 bytes is a valid HKDF-SHA256 output length");
+    k
+}
+
+/// `SK` from all the parts, in PROTOCOL.md 4.1 order.
+fn derive_sk_from(
+    dh1: &[u8; 32],
+    dh2: &[u8; 32],
+    dh3: &[u8; 32],
+    dh4: Option<&[u8; 32]>,
+    ss: &[u8],
+) -> RootKey {
+    let mut ikm = ikm_buffer();
+    ikm.extend_from_slice(dh1);
+    ikm.extend_from_slice(dh2);
+    ikm.extend_from_slice(dh3);
+    if let Some(dh4) = dh4 {
+        ikm.extend_from_slice(dh4);
+    }
+    ikm.extend_from_slice(ss);
+    debug_assert!(ikm.capacity() == IKM_MAX, "buffer must not reallocate");
+    derive_sk(&ikm)
+}
+
 /// A pre-sized, self-wiping buffer for the key material.
 fn ikm_buffer() -> Zeroizing<Vec<u8>> {
     let mut buf = Zeroizing::new(Vec::with_capacity(IKM_MAX));
@@ -100,22 +145,21 @@ fn ikm_buffer() -> Zeroizing<Vec<u8>> {
 pub fn initiate(
     identity: &IdentityKeyPair,
     bundle: &PreKeyBundle,
-) -> Result<(RootKey, InitialMessage)> {
+) -> Result<(RootKey, InitialMessage, SealKey)> {
     bundle.verify()?;
     let ek_a = crate::keys::random_x25519();
 
-    let mut ikm = ikm_buffer();
-    ikm.extend_from_slice(&agree(&identity.dh, &bundle.spk_pub)?[..]);
-    ikm.extend_from_slice(&agree(&ek_a, &bundle.identity.dh)?[..]);
-    ikm.extend_from_slice(&agree(&ek_a, &bundle.spk_pub)?[..]);
-    if let Some(opk) = &bundle.opk_pub {
-        ikm.extend_from_slice(&agree(&ek_a, opk)?[..]);
-    }
+    let dh1 = agree(&identity.dh, &bundle.spk_pub)?;
+    let dh2 = agree(&ek_a, &bundle.identity.dh)?;
+    let dh3 = agree(&ek_a, &bundle.spk_pub)?;
+    let dh4 = match &bundle.opk_pub {
+        Some(opk) => Some(agree(&ek_a, opk)?),
+        None => None,
+    };
     let (pq_ct, ss) = kem::encapsulate(&bundle.pq_pub)?;
-    ikm.extend_from_slice(&ss[..]);
-    debug_assert!(ikm.capacity() == IKM_MAX, "buffer must not reallocate");
 
-    let sk = derive_sk(&ikm);
+    let seal = derive_seal(&dh2, &dh3, dh4.as_deref(), &ss[..]);
+    let sk = derive_sk_from(&dh1, &dh2, &dh3, dh4.as_deref(), &ss[..]);
 
     Ok((
         sk,
@@ -126,15 +170,66 @@ pub fn initiate(
             pq_id: bundle.pq_id,
             pq_ct,
         },
+        seal,
     ))
 }
 
-/// Responder side of PQXDH.
-///
-/// Reproduces the same DH values from the private counterparts, in the same
-/// order, then decapsulates. Call [`ReplayGuard::admit`] first: the replay
-/// checks on `ek_a`, `opk_id` and `pq_id` (PROTOCOL.md 4.2) need state that
-/// lives with the caller.
+/// The responder's half of PQXDH before the initiator is known
+/// (PROTOCOL.md 15.5): everything that does not involve `IK_A`.
+pub struct ResponderAgreement {
+    dh2: Zeroizing<[u8; 32]>,
+    dh3: Zeroizing<[u8; 32]>,
+    dh4: Option<Zeroizing<[u8; 32]>>,
+    ss: Zeroizing<Vec<u8>>,
+}
+
+impl ResponderAgreement {
+    /// Compute DH2, DH3, DH4 and decapsulate SS. ML-KEM uses implicit
+    /// rejection, so a tampered ciphertext yields an unrelated SS and the
+    /// sealed block fails to open rather than this step failing.
+    pub fn begin(
+        identity: &IdentityKeyPair,
+        spk: &SignedPreKey,
+        opk: Option<&OneTimePreKey>,
+        pq: &PqPreKey,
+        initial: &InitialMessage,
+    ) -> Result<Self> {
+        if pq.id != initial.pq_id {
+            return Err(Error::MalformedKey);
+        }
+        let dh4 = match opk {
+            Some(opk) => Some(agree(&opk.secret, &initial.ek_a)?),
+            None => None,
+        };
+        let ss = kem::decapsulate(&pq.secret, &initial.pq_ct);
+        Ok(ResponderAgreement {
+            dh2: agree(&identity.dh, &initial.ek_a)?,
+            dh3: agree(&spk.secret, &initial.ek_a)?,
+            dh4,
+            ss: Zeroizing::new(ss[..].to_vec()),
+        })
+    }
+
+    /// The key sealing the initiator's identity.
+    pub fn seal_key(&self) -> SealKey {
+        derive_seal(&self.dh2, &self.dh3, self.dh4.as_deref(), &self.ss)
+    }
+
+    /// Finish once the initiator's agreement key is known and verified.
+    pub fn finish(self, spk: &SignedPreKey, initiator_ik_dh: &PublicKey) -> Result<RootKey> {
+        let dh1 = agree(&spk.secret, initiator_ik_dh)?;
+        Ok(derive_sk_from(
+            &dh1,
+            &self.dh2,
+            &self.dh3,
+            self.dh4.as_deref(),
+            &self.ss,
+        ))
+    }
+}
+
+/// Responder side of PQXDH in one call, for when the initiator's agreement
+/// key is already known (tests and tools).
 pub fn respond(
     identity: &IdentityKeyPair,
     spk: &SignedPreKey,
@@ -143,21 +238,7 @@ pub fn respond(
     initiator_ik_dh: &PublicKey,
     initial: &InitialMessage,
 ) -> Result<RootKey> {
-    if pq.id != initial.pq_id {
-        return Err(Error::MalformedKey);
-    }
-    let mut ikm = ikm_buffer();
-    ikm.extend_from_slice(&agree(&spk.secret, initiator_ik_dh)?[..]);
-    ikm.extend_from_slice(&agree(&identity.dh, &initial.ek_a)?[..]);
-    ikm.extend_from_slice(&agree(&spk.secret, &initial.ek_a)?[..]);
-    if let Some(opk) = opk {
-        ikm.extend_from_slice(&agree(&opk.secret, &initial.ek_a)?[..]);
-    }
-    let ss = kem::decapsulate(&pq.secret, &initial.pq_ct);
-    ikm.extend_from_slice(&ss[..]);
-    debug_assert!(ikm.capacity() == IKM_MAX, "buffer must not reallocate");
-
-    Ok(derive_sk(&ikm))
+    ResponderAgreement::begin(identity, spk, opk, pq, initial)?.finish(spk, initiator_ik_dh)
 }
 
 /// Perform one X25519 agreement and reject the all-zero output.

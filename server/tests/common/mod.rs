@@ -46,7 +46,10 @@ pub async fn relay_with(
     config.turn_secret = Some("test-turn-secret".into());
     config.turn_urls = vec!["turn:turn.example.test:3478?transport=udp".into()];
     tweak(&mut config);
-    let state = AppState::new(db.clone(), blobs, config);
+    let relay_key = ephemera_server::certificates::load_or_create(&db)
+        .await
+        .expect("relay key");
+    let state = AppState::new(db.clone(), blobs, config, relay_key);
     tokio::spawn(async move {
         axum::serve(listener, app(state)).await.expect("serve");
     });

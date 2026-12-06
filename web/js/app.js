@@ -82,6 +82,31 @@ async function login() {
   return token;
 }
 
+/**
+ * Pin the relay's certificate key and keep a current sender certificate
+ * (PROTOCOL.md 15.2, 15.3). A changed relay key is refused, and first
+ * messages from new contacts cannot be checked until that is resolved.
+ */
+async function maintainCertificate() {
+  const { key } = await app.relay.request('GET', '/v1/relay-key', { auth: false });
+  try {
+    app.client.pinRelayKey(key);
+  } catch (e) {
+    if (e.message === 'relay_key_changed') {
+      $('status').textContent = 'relay key changed';
+      $('status').className = 'status offline';
+      $('status').title = 'The relay presented a different certificate key from the one this browser pinned. New contacts cannot be verified. Existing chats still work.';
+    }
+    throw e;
+  }
+  const now = Date.now() / 1000;
+  if (app.client.needsCertificate(now)) {
+    const { certificate } = await app.relay.get('/v1/certificate');
+    app.client.setCertificate(certificate, now);
+  }
+  await saveAccount();
+}
+
 async function maintainPrekeys() {
   const publish = async () => {
     const body = app.client.pendingPublication();
@@ -110,6 +135,7 @@ function ensureSession(peer) {
 }
 
 async function startSession(peer) {
+  if (app.client.needsCertificate(Date.now() / 1000)) await maintainCertificate();
   const bundle = await app.relay.get(`/v1/keys/${encodeURIComponent(peer)}`);
   const info = JSON.parse(app.client.startSession(peer, JSON.stringify(bundle)));
   await saveAccount();
@@ -189,20 +215,32 @@ function onFrame(frame) {
   inbox = inbox.then(() => receive(frame)).catch((e) => console.error(e));
 }
 
+/** Warn once for each contact the client has newly blocked. */
+const warned = new Set();
+function noticeIdentityChanges() {
+  for (const peer of JSON.parse(app.client.peers())) {
+    if (JSON.parse(app.client.peerStatus(peer)).identity_changed && !warned.has(peer)) {
+      warned.add(peer);
+      addSystem(peer, `${peer}'s identity key has changed. Sending is blocked until you compare safety numbers again.`);
+    }
+  }
+  renderChats();
+  if (app.current) renderConversation();
+}
+
 async function receive(frame) {
-  const from = frame.from;
+  // The relay does not say who sent this (PROTOCOL.md 15). The client works
+  // it out: the session whose header key opens it, or the verified sender
+  // sealed inside a first message.
   let r;
   try {
-    r = JSON.parse(app.client.decrypt(from, frame.body));
+    r = JSON.parse(app.client.decrypt(frame.body));
   } catch (e) {
     app.relay.ack(frame.id); // undecryptable now means undecryptable forever
-    if (e.message === 'identity_changed') {
-      addSystem(from, `${from}'s identity key has changed. Sending is blocked until you compare safety numbers again.`);
-      renderChats();
-      if (app.current === from) renderConversation();
-    }
-    return; // replays and forgeries are dropped silently (T-5, T-7)
+    if (e.message === 'identity_changed') noticeIdentityChanges();
+    return; // replays, forgeries and strangers are dropped silently (T-5, T-7)
   }
+  const from = r.from;
   await saveAccount();
   app.relay.ack(frame.id);
   const body = b64decode(r.body);
@@ -599,13 +637,18 @@ async function start() {
   app.calls = new Calls({ app, sendContent, T, addSystem });
   wire();
   renderChats();
-  // Publish before going online, so anyone who sees us can reach us.
+  // Pin the relay key and get a certificate, then publish, before going
+  // online, so anyone who sees us can reach us and we can check them.
+  await maintainCertificate().catch((e) => console.warn('certificate', e.message));
   await maintainPrekeys().catch((e) => console.warn('prekey maintenance', e));
   app.relay.connect(onFrame, (s) => {
     $('status').textContent = s;
     $('status').className = `status ${s}`;
   });
-  setInterval(() => maintainPrekeys().catch(() => {}), 60 * 60 * 1000);
+  setInterval(() => {
+    maintainCertificate().catch(() => {});
+    maintainPrekeys().catch(() => {});
+  }, 60 * 60 * 1000);
 }
 
 async function boot() {

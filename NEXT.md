@@ -5,43 +5,32 @@
 
 ## Right now
 
-Encrypt the ratchet header (O-1).
+Offer TURN over TLS, so calls work behind firewalls that block UDP and port
+3478.
 
-Every `RatchetMessage` carries `ratchet_pub`, `pn` and `n` in clear
-(`crates/ephemera-wire/src/lib.rs`, `RatchetMessage`). Two problems follow.
-The relay can link messages into chains and count them, and a recording
-adversary with a future quantum computer gets every ratchet public key
-(CRYPTO-INVENTORY.md §5.1, step 3). With headers encrypted under keys that
-descend from the PQXDH secret, that adversary never sees a ratchet key at
-all, so the classical DH ratchet keeps the hybrid handshake's post-quantum
-protection for as long as the root chain does. That is most of what R-6
-worries about, for a fraction of the cost of a post-quantum ratchet.
+Calls are TURN-only by design (T-14), so a caller whose network allows only
+HTTPS cannot call at all today. coturn can listen for TURN over TLS
+(`turns:`) on 5349, or on 443 if that port is free on its own address.
 
-Reference: the Double Ratchet specification, section 4, "Double Ratchet with
-header encryption": sending and receiving header keys `HKs`, `HKr` and next
-header keys `NHKs`, `NHKr`, with `KDF_RK` producing the next header key
-alongside each new chain key.
+Where: `deploy/turnserver.conf` (`tls-listening-port`, `cert`, `pkey`,
+`cipher-list`, `no-tlsv1`, `no-tlsv1_1`), `deploy/stack.yml` (mount the
+certificate Caddy already obtains for the domain, read-only, from the
+`caddy_data` volume), and the relay's
+`TURN_URLS` (add `turns:<domain>:5349?transport=tcp`). The browser needs no
+change: it uses whatever URLs `/v1/turn` returns.
 
-Decide while writing it, spec first (PROTOCOL.md §5, §6.3):
+Decide while writing it:
 
-- **Initial header keys.** Derive them from the PQXDH secret with new HKDF
-  `info` labels, one per direction, so the first message's header is already
-  protected.
-- **Header AEAD and nonce.** XChaCha20-Poly1305 with a random 24-byte nonce
-  adds 40 bytes per message. A fixed overhead, so padding (§7.3) still gives
-  equal envelope lengths per bucket, but recheck the 64 KiB ceiling test.
-- **Trial decryption is a DoS surface.** The receiver tries skipped header
-  keys, then `HKr`, then `NHKr`. Bound the attempts, and keep T-22: a forged
-  header must leave all state unchanged.
-- **Version bumps.** Wire `VERSION` 0x02 → 0x03, and `STATE_VERSION` 1 → 2 in
-  `persist.rs`, since sessions gain header keys. Nothing is deployed, so no
-  migration path is needed; say so in the spec.
+- **Certificate sharing.** Mounting Caddy's certificate couples the two
+  services' renewals. Find out how coturn picks up a renewed certificate
+  (reload signal, restart, or periodic re-read) before relying on it.
+- **TLS versions and groups.** TLS 1.2 and up for TURN, since older TURN
+  clients exist, but browsers are the only clients here, so 1.3 only may be
+  fine. Check what coturn's OpenSSL build offers for X25519MLKEM768.
 
-Proven by: conformance tests that a header reveals nothing (two messages
-with equal counters encrypt to different header bytes; the relay-side
-decoder finds no 32-byte ratchet key), that out-of-order delivery across
-ratchet steps still decrypts, and that a forged header changes no state; then
-the browser end-to-end run.
+Proven by: a call in the end-to-end run with the browser forced onto
+`turns:` only (TURN URL list without `turn:`), and `deploy/tlscheck` or
+`openssl s_client` against port 5349.
 
 ## Needs you (GitHub settings and a server, not code)
 
@@ -68,17 +57,21 @@ the browser end-to-end run.
 10. ~~Padding: power-of-two buckets for messages, Padmé for attachments
     (O-4)~~ `96d5896`
 11. ~~RFC 8032 vectors, then curve25519-dalek 5, x25519-dalek 3,
-    ed25519-dalek 3; last advisory exception for dalek retired~~
+    ed25519-dalek 3; last advisory exception for dalek retired~~ `02fa72c`
+12. ~~Fix: identity binding in first messages (T-27)~~ `cca31bd`
+13. ~~Sealed sender with encrypted headers (O-1): the relay stores and
+    delivers no sender~~
 
 ## After that
 
 - **External review.** Before anyone relies on this, someone who did not
-  write it should read PROTOCOL.md §4, §5, §7.3 and §13 against the code.
-- **TURN over TLS** on 443 for callers behind firewalls that block UDP and
-  3478.
+  write it should read PROTOCOL.md §4, §5, §7.3, §13 and §15 against the
+  code. §15.4 (the sealing key) is this project's own construction, not a
+  published one, so it deserves the closest look.
 - **Key transparency (R-1)**, **code transparency for the web client (R-9)**,
-  **cover traffic (R-5)** and the **post-quantum ratchet (O-6, R-6)** are
-  research-sized. Do not start them before the items above.
+  **cover traffic (R-5)**, **anonymous submission (R-10)** and the
+  **post-quantum ratchet (O-6, R-6)** are research-sized. Do not start them
+  before the items above.
 
 ## Notes to self
 
@@ -104,3 +97,13 @@ the browser end-to-end run.
 - Keys are generated through `keys::random32` / `random_x25519`, never the
   dalek crates' `generate` / `random_from_rng`. Those take dalek's own
   `rand_core` version, which is what made the dalek 5 upgrade touch our RNG.
+- Check the reasoning, not only the code. Header encryption was justified in
+  this file by an HNDL argument that did not hold after PQXDH (THREAT-MODEL.md
+  §12). Spec first caught it before any code was written.
+- Senders are found by header key (`SessionState::recognises`) or by
+  unsealing; never take a name from the relay. A header can open under a
+  skipped key's header key and still be new: use a skipped key only when
+  `(HK, n)` is stored.
+- The relay key lives in the relay's database (`relay_keys`), created on
+  first start. Clients pin it. Losing the database means a new key, and
+  every client refusing it (`relay_key_changed`) until reset.

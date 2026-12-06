@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 pub mod auth;
+pub mod certificates;
 pub mod config;
 pub mod error;
 pub mod hub;
@@ -54,12 +55,19 @@ pub struct AppState {
     pub blobs: storage::BlobStore,
     /// Runtime configuration.
     pub config: Arc<config::Config>,
+    /// Certificate key (PROTOCOL.md 15.2), from [`certificates::load_or_create`].
+    pub relay_key: Arc<ed25519_dalek::SigningKey>,
 }
 
 impl AppState {
     /// Build state and start the Postgres listener that drives live delivery.
     /// Must be called inside a Tokio runtime.
-    pub fn new(db: sqlx::PgPool, blobs: storage::BlobStore, config: config::Config) -> Self {
+    pub fn new(
+        db: sqlx::PgPool,
+        blobs: storage::BlobStore,
+        config: config::Config,
+        relay_key: ed25519_dalek::SigningKey,
+    ) -> Self {
         let hub = Arc::new(hub::Hub::default());
         hub::spawn_listener(db.clone(), hub.clone());
         AppState {
@@ -68,6 +76,7 @@ impl AppState {
             hub,
             blobs,
             config: Arc::new(config),
+            relay_key: Arc::new(relay_key),
         }
     }
 }
@@ -95,6 +104,8 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/blobs/:blob_id", get(routes::blobs::fetch))
         .route("/v1/ws", get(routes::ws::handler))
         .route("/v1/turn", get(routes::turn::credentials))
+        .route("/v1/relay-key", get(routes::certificate::relay_key))
+        .route("/v1/certificate", get(routes::certificate::certificate))
         .layer(RequestBodyLimitLayer::new(max_body))
         .merge(blobs);
     if let Some(dir) = &state.config.web_dir {

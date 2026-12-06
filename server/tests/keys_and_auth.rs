@@ -121,7 +121,7 @@ async fn bundle_establishes_a_pqxdh_session(db: PgPool) {
     assert!(!is_opk_none(&v));
     assert_eq!(v["pq_kind"], 2, "a one-time ML-KEM key while any remain");
     let bundle = parse_bundle(&v);
-    let (sk_a, initial) = x3dh::initiate(&alice.id, &bundle).expect("bundle verifies");
+    let (sk_a, initial, _) = x3dh::initiate(&alice.id, &bundle).expect("bundle verifies");
 
     let mut guard = ReplayGuard::new();
     let pq = bob.pq(initial.pq_id);

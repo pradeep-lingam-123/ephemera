@@ -83,7 +83,7 @@ impl Pair {
 
     fn establish_with(&self, with_opk: bool, pq_one_time: bool) -> (SessionState, SessionState) {
         let bundle = self.bundle_with(with_opk, pq_one_time);
-        let (sk_a, initial) = x3dh::initiate(&self.alice, &bundle).expect("initiate");
+        let (sk_a, initial, _) = x3dh::initiate(&self.alice, &bundle).expect("initiate");
         let sk_b = x3dh::respond(
             &self.bob,
             &self.bob_spk,
@@ -113,7 +113,7 @@ impl Pair {
 fn t3_x3dh_agreement_four_dh() {
     let p = Pair::new();
     let bundle = p.bundle(true);
-    let (sk_a, initial) = x3dh::initiate(&p.alice, &bundle).expect("initiate");
+    let (sk_a, initial, _) = x3dh::initiate(&p.alice, &bundle).expect("initiate");
     let sk_b = x3dh::respond(
         &p.bob,
         &p.bob_spk,
@@ -132,7 +132,7 @@ fn t3b_x3dh_agreement_three_dh() {
     let p = Pair::new();
     let bundle = p.bundle(false);
     assert!(bundle.is_reduced_forward_secrecy());
-    let (sk_a, initial) = x3dh::initiate(&p.alice, &bundle).expect("initiate");
+    let (sk_a, initial, _) = x3dh::initiate(&p.alice, &bundle).expect("initiate");
     let sk_b = x3dh::respond(
         &p.bob,
         &p.bob_spk,
@@ -236,28 +236,27 @@ fn t8_replay_is_rejected() {
     assert!(b.decrypt(&ct).is_err(), "second delivery must fail");
 }
 
-/// Test 9 — flipping any header bit must fail the AEAD (T-7).
+/// Test 9 — changing any byte of the encrypted header or the body fails
+/// (T-7). The header's own AEAD catches header changes; the body's
+/// associated data covers the encrypted header as sent (PROTOCOL.md 6.3).
 #[test]
 fn t9_header_tampering_fails_aead() {
     let p = Pair::new();
     let (mut a, mut b) = p.establish(true);
 
     let base = a.encrypt(b"header integrity").expect("encrypt");
-
-    let mut tampered_n = base.clone();
-    tampered_n.n ^= 1;
-    assert!(b.decrypt(&tampered_n).is_err(), "n must be authenticated");
-
-    let mut tampered_pn = base.clone();
-    tampered_pn.pn ^= 1;
-    assert!(b.decrypt(&tampered_pn).is_err(), "pn must be authenticated");
-
-    let mut tampered_key = base.clone();
-    tampered_key.ratchet_pub[0] ^= 1;
-    assert!(
-        b.decrypt(&tampered_key).is_err(),
-        "ratchet_pub must be authenticated"
-    );
+    for i in [0, 12, 23, 24, 40, 63, 64, 79] {
+        let mut t = base.clone();
+        t.enc_header[i] ^= 1;
+        assert!(
+            b.decrypt(&t).is_err(),
+            "enc_header byte {i} must be authenticated"
+        );
+    }
+    let mut t = base.clone();
+    t.ciphertext[0] ^= 1;
+    assert!(b.decrypt(&t).is_err(), "body must be authenticated");
+    assert_eq!(b.decrypt(&base).unwrap(), b"header integrity");
 }
 
 /// Test 10 — a valid envelope from one session must fail against another.
@@ -272,7 +271,12 @@ fn t10_cross_session_rejection() {
     assert!(b2.decrypt(&ct).is_err(), "AD_ident must bind the session");
 }
 
-/// Test 11 — a forged message must not mutate session state.
+/// Test 11 — a forged message must not mutate session state (T-22).
+///
+/// With encrypted headers an attacker cannot write a header, so the
+/// strongest case is a genuine one: Alice really encrypts up to message 899,
+/// and that header (valid, n = 899) arrives with a forged body. Bob must
+/// derive 899 skipped keys to try it, and keep none of them.
 #[test]
 fn t11_forged_message_leaves_state_untouched() {
     let p = Pair::new();
@@ -280,8 +284,10 @@ fn t11_forged_message_leaves_state_untouched() {
     let real = a.encrypt(b"legit").expect("encrypt");
     b.decrypt(&real).expect("decrypt");
 
-    let mut forged = a.encrypt(b"also legit").expect("encrypt");
-    forged.n = 900;
+    let mut forged = a.encrypt(b"msg").expect("encrypt");
+    for _ in 0..898 {
+        forged = a.encrypt(b"msg").expect("encrypt");
+    }
     forged.ciphertext = vec![0xAA; forged.ciphertext.len()];
 
     let rk_before = b.rk.0;
@@ -292,6 +298,15 @@ fn t11_forged_message_leaves_state_untouched() {
     assert_eq!(b.rk.0, rk_before);
     assert_eq!(b.n_recv, n_before);
     assert_eq!(b.skipped.len(), skipped_before);
+
+    // A header nobody encrypted opens under no key at all.
+    let mut junk = real.clone();
+    junk.enc_header = [7u8; 80];
+    assert!(matches!(
+        b.decrypt(&junk),
+        Err(ephemera_core::Error::UnknownHeader)
+    ));
+    assert_eq!(b.n_recv, n_before);
 }
 
 /// Test 12 — the skipped-key map never exceeds `MAX_STORED_SKIPPED`, however
@@ -395,7 +410,7 @@ fn t15_bad_pq_prekey_aborts() {
 fn t16_pq_ciphertext_tamper_fails_first_aead() {
     let p = Pair::new();
     let bundle = p.bundle(true);
-    let (sk_a, mut initial) = x3dh::initiate(&p.alice, &bundle).expect("initiate");
+    let (sk_a, mut initial, _) = x3dh::initiate(&p.alice, &bundle).expect("initiate");
     initial.pq_ct.0[123] ^= 0x40;
 
     let sk_b = x3dh::respond(
@@ -431,7 +446,7 @@ fn t17_initial_message_replay_is_rejected() {
     let p = Pair::new();
     let mut guard = ReplayGuard::new();
 
-    let (_, first) = x3dh::initiate(&p.alice, &p.bundle(true)).expect("initiate");
+    let (_, first, _) = x3dh::initiate(&p.alice, &p.bundle(true)).expect("initiate");
     guard.admit(&first, PqKind::OneTime).expect("fresh");
     assert!(
         matches!(
@@ -442,24 +457,66 @@ fn t17_initial_message_replay_is_rejected() {
     );
 
     // A new EK_A that reuses the consumed classical OPK.
-    let (_, reuse_opk) = x3dh::initiate(&p.alice, &p.bundle(true)).expect("initiate");
+    let (_, reuse_opk, _) = x3dh::initiate(&p.alice, &p.bundle(true)).expect("initiate");
     assert!(matches!(
         guard.admit(&reuse_opk, PqKind::OneTime),
         Err(Error::PrekeyConsumed)
     ));
 
     // A new EK_A, no classical OPK, but the consumed one-time ML-KEM key.
-    let (_, reuse_pq) = x3dh::initiate(&p.alice, &p.bundle(false)).expect("initiate");
+    let (_, reuse_pq, _) = x3dh::initiate(&p.alice, &p.bundle(false)).expect("initiate");
     assert!(matches!(
         guard.admit(&reuse_pq, PqKind::OneTime),
         Err(Error::PrekeyConsumed)
     ));
 
     // Last-resort keys are reusable by design.
-    let (_, lr1) = x3dh::initiate(&p.alice, &p.bundle_with(false, false)).expect("initiate");
-    let (_, lr2) = x3dh::initiate(&p.alice, &p.bundle_with(false, false)).expect("initiate");
+    let (_, lr1, _) = x3dh::initiate(&p.alice, &p.bundle_with(false, false)).expect("initiate");
+    let (_, lr2, _) = x3dh::initiate(&p.alice, &p.bundle_with(false, false)).expect("initiate");
     guard.admit(&lr1, PqKind::LastResort).expect("fresh");
     guard
         .admit(&lr2, PqKind::LastResort)
         .expect("fresh EK_A, reusable key");
+}
+
+/// Test 23 — headers reveal nothing (PROTOCOL.md 5.8). Across a conversation
+/// with several ratchet steps, no encoded message contains either party's
+/// ratchet public key, and two headers never repeat. Delivery out of order
+/// across a ratchet step still decrypts.
+#[test]
+fn t23_headers_reveal_nothing() {
+    let p = Pair::new();
+    let (mut a, mut b) = p.establish(true);
+    let contains = |hay: &[u8], needle: &[u8; 32]| hay.windows(32).any(|w| w == needle);
+    let mut headers = std::collections::HashSet::new();
+    let mut held = Vec::new();
+
+    for round in 0..4 {
+        for i in 0..3 {
+            let m = a
+                .encrypt(format!("a{round}{i}").as_bytes())
+                .expect("encrypt");
+            let bytes = m.encode();
+            assert!(
+                !contains(&bytes, a.ratchet_pub.as_bytes()),
+                "sender ratchet key in clear"
+            );
+            assert!(headers.insert(m.enc_header), "header repeated");
+            if i == 1 {
+                held.push(m); // delivered after the next ratchet step
+            } else {
+                b.decrypt(&m).expect("in order");
+            }
+        }
+        let r = b.encrypt(format!("b{round}").as_bytes()).expect("reply");
+        assert!(!contains(&r.encode(), b.ratchet_pub.as_bytes()));
+        assert!(headers.insert(r.enc_header));
+        a.decrypt(&r).expect("reply decrypts");
+    }
+    for (round, m) in held.iter().enumerate() {
+        assert_eq!(
+            b.decrypt(m).expect("late message from an old chain"),
+            format!("a{round}1").as_bytes()
+        );
+    }
 }

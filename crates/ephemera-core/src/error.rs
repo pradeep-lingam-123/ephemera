@@ -57,6 +57,11 @@ pub enum Error {
     #[error("malformed stored state")]
     MalformedState,
 
+    /// No header key of this session opens the message header: it belongs
+    /// to another session, or to none (PROTOCOL.md 5.8, 15.6).
+    #[error("message not for this session")]
+    UnknownHeader,
+
     /// A message body does not fit the largest padding bucket and must be
     /// sent as an attachment instead (PROTOCOL.md 7.3).
     #[error("content too large for a message")]

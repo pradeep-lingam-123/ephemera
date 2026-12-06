@@ -84,12 +84,11 @@ pub async fn upload(
     })?;
 
     sqlx::query(
-        "INSERT INTO blobs (blob_id, recipient_id, sender_id, storage_key, one_view, size_bytes)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO blobs (blob_id, recipient_id, storage_key, one_view, size_bytes)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(&blob_id[..])
     .bind(recipient)
-    .bind(caller.account_id)
     .bind(&key)
     .bind(one_view)
     .bind(size)

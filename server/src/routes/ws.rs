@@ -74,11 +74,8 @@ pub enum ServerFrame {
     Envelope {
         /// Relay-assigned id, for `ack`.
         id: Uuid,
-        /// Sender username, as the relay authenticated it. Untrusted for
-        /// content: the AEAD binds both identities, so a lying relay cannot
-        /// make a message decrypt under the wrong session (T-7).
-        from: String,
-        /// Base64 envelope.
+        /// Base64 envelope. There is no sender: the relay does not keep one,
+        /// and the recipient works it out from the envelope (PROTOCOL.md 15).
         body: String,
     },
     /// The envelope with this reference was queued.
@@ -201,10 +198,10 @@ async fn drain(
 ) -> Result<(), ()> {
     let skip: Vec<Uuid> = inflight.iter().copied().collect();
     let rows = sqlx::query(
-        "SELECT e.id, a.username, e.body
-           FROM envelopes e JOIN accounts a ON a.id = e.sender_id
-          WHERE e.recipient_id = $1 AND NOT (e.id = ANY($2))
-          ORDER BY e.created_at, e.id
+        "SELECT id, body
+           FROM envelopes
+          WHERE recipient_id = $1 AND NOT (id = ANY($2))
+          ORDER BY created_at, id
           LIMIT $3",
     )
     .bind(account)
@@ -218,7 +215,6 @@ async fn drain(
         let id: Uuid = row.get("id");
         let frame = ServerFrame::Envelope {
             id,
-            from: row.get("username"),
             body: STANDARD.encode(row.get::<Vec<u8>, _>("body")),
         };
         send_frame(tx, &frame).await.map_err(|_| ())?;
@@ -277,15 +273,12 @@ async fn send(
         if queued >= MAILBOX_LIMIT {
             return Ok(Some("mailbox_full"));
         }
-        sqlx::query(
-            "INSERT INTO envelopes (id, recipient_id, sender_id, body) VALUES ($1, $2, $3, $4)",
-        )
-        .bind(Uuid::new_v4())
-        .bind(recipient)
-        .bind(sender)
-        .bind(&bytes)
-        .execute(&mut *db)
-        .await?;
+        sqlx::query("INSERT INTO envelopes (id, recipient_id, body) VALUES ($1, $2, $3)")
+            .bind(Uuid::new_v4())
+            .bind(recipient)
+            .bind(&bytes)
+            .execute(&mut *db)
+            .await?;
         // Delivered on commit, so the recipient never wakes before the row
         // is visible.
         sqlx::query("SELECT pg_notify($1, $2)")

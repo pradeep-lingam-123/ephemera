@@ -22,6 +22,7 @@ pub mod kem;
 pub mod keys;
 pub mod persist;
 pub mod ratchet;
+pub mod sealed;
 pub mod sframe;
 pub mod x3dh;
 

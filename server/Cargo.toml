@@ -31,6 +31,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror.workspace = true
 uuid = { version = "1", features = ["v4", "serde"] }
 rand_core.workspace = true
+zeroize.workspace = true
 base64 = "0.22"
 hex.workspace = true
 sha2.workspace = true
@@ -43,6 +44,9 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 
 [dev-dependencies]
 ephemera-core = { path = "../crates/ephemera-core" }
+# Real clients for the sealed-sender tests (tests only; the relay itself
+# never links client code).
+ephemera-web = { path = "../crates/ephemera-web" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tokio = { version = "1", features = ["full"] }
 x25519-dalek.workspace = true

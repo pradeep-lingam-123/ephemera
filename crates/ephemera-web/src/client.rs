@@ -18,9 +18,10 @@ use ephemera_core::keys::{
 };
 use ephemera_core::persist::{self, Reader, Writer};
 use ephemera_core::ratchet::{now_secs, SessionPhase, SessionState};
-use ephemera_core::x3dh::{self, InitialMessage, ReplayGuard};
+use ephemera_core::sealed;
+use ephemera_core::x3dh::{self, InitialMessage, ReplayGuard, ResponderAgreement};
 use ephemera_core::{fingerprint, Error as CoreError};
-use ephemera_wire::{Envelope, PreKeyEnvelope};
+use ephemera_wire::{Envelope, PreKeyEnvelope, RatchetMessage, SEALED_LEN};
 use serde::Serialize;
 use serde_json::{json, Value};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -34,6 +35,8 @@ pub const REPLENISH_BELOW: i64 = 25;
 pub const ROTATE_SECS: u64 = 7 * 24 * 3600;
 /// Keep a superseded signed or last-resort prekey this long (3.2).
 pub const RETAIN_PREVIOUS_SECS: u64 = 7 * 24 * 3600;
+/// Fetch a new sender certificate when less than this remains (15.3).
+pub const CERT_REFRESH_SECS: u64 = 24 * 3600;
 
 /// Every way a client operation can fail, as a short code the UI can match.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -52,6 +55,16 @@ pub enum ClientError {
     /// attachment (PROTOCOL.md 7.3).
     #[error("too_large")]
     TooLarge,
+    /// The relay presented a different certificate key from the pinned one
+    /// (PROTOCOL.md 15.2).
+    #[error("relay_key_changed")]
+    RelayKeyChanged,
+    /// No relay key pinned yet, so certificates cannot be checked.
+    #[error("no_relay_key")]
+    NoRelayKey,
+    /// No valid sender certificate to seal a first message with (15.3).
+    #[error("no_certificate")]
+    NoCertificate,
     /// A protocol check failed: bad signature, replay, failed AEAD.
     #[error("rejected: {0}")]
     Rejected(String),
@@ -80,6 +93,22 @@ struct Pending {
     opk_id: u32,
     pq_id: u32,
     pq_ct: KemCiphertext,
+    /// Sealed once per handshake and repeated (PROTOCOL.md 15.4).
+    sealed: Box<[u8; SEALED_LEN]>,
+}
+
+impl Pending {
+    fn envelope(&self, inner: RatchetMessage) -> PreKeyEnvelope {
+        PreKeyEnvelope {
+            ek_a: self.ek_a,
+            spk_id: self.spk_id,
+            opk_id: self.opk_id,
+            pq_id: self.pq_id,
+            pq_ct: self.pq_ct.0.clone(),
+            sealed: self.sealed.clone(),
+            inner,
+        }
+    }
 }
 
 /// Everything known about one peer.
@@ -117,12 +146,17 @@ pub struct Account {
     pq_last_resort_published: bool,
     guard: ReplayGuard,
     peers: BTreeMap<String, Peer>,
+    /// The relay's certificate key, pinned on first use (15.2).
+    relay_key: Option<[u8; 32]>,
+    /// Our own sender certificate and its expiry (15.3).
+    certificate: Option<(Vec<u8>, u64)>,
 }
 
 /// What `decrypt` hands the UI.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Received {
-    /// Sender username.
+    /// Sender username, from the session that opened the header or the
+    /// verified certificate in a first message. Never from the relay.
     pub from: String,
     /// `content::TYPE_*`.
     pub content_type: u8,
@@ -212,6 +246,8 @@ impl Account {
             pq_last_resort_published: false,
             guard: ReplayGuard::new(),
             peers: BTreeMap::new(),
+            relay_key: None,
+            certificate: None,
             identity,
         };
         a.top_up(TARGET_PREKEYS, TARGET_PREKEYS);
@@ -243,6 +279,50 @@ impl Account {
             "ik_dh": b64(p.dh.as_bytes()),
             "ik_dh_sig": b64(&self.identity.bind_dh().to_bytes()),
         })
+    }
+
+    /// Pin the relay's certificate key, or confirm it matches the pinned one
+    /// (PROTOCOL.md 15.2).
+    pub fn pin_relay_key(&mut self, key: &[u8]) -> Result<()> {
+        let key: [u8; 32] = key.try_into().map_err(|_| ClientError::Malformed)?;
+        VerifyingKey::from_bytes(&key).map_err(|_| ClientError::Malformed)?;
+        match self.relay_key {
+            None => {
+                self.relay_key = Some(key);
+                Ok(())
+            }
+            Some(k) if k == key => Ok(()),
+            Some(_) => Err(ClientError::RelayKeyChanged),
+        }
+    }
+
+    fn relay_verifying_key(&self) -> Result<VerifyingKey> {
+        let k = self.relay_key.ok_or(ClientError::NoRelayKey)?;
+        VerifyingKey::from_bytes(&k).map_err(|_| ClientError::Malformed)
+    }
+
+    /// Store our sender certificate after checking it is signed by the
+    /// pinned relay key and certifies exactly our own name and keys.
+    pub fn set_certificate(&mut self, cert: &[u8], now: u64) -> Result<()> {
+        let c = sealed::verify_certificate(cert, &self.relay_verifying_key()?, now)?;
+        let me = self.identity.public();
+        if c.username != self.username
+            || c.ik_sig != *me.sign.as_bytes()
+            || c.ik_dh != *me.dh.as_bytes()
+            || c.expires_at <= now
+        {
+            return Err(ClientError::Rejected("certificate is not ours".into()));
+        }
+        self.certificate = Some((cert.to_vec(), c.expires_at));
+        Ok(())
+    }
+
+    /// True if there is no certificate or less than a day of it remains.
+    pub fn needs_certificate(&self, now: u64) -> bool {
+        match &self.certificate {
+            None => true,
+            Some((_, exp)) => exp.saturating_sub(now) < CERT_REFRESH_SECS,
+        }
     }
 
     /// Sign a relay challenge: `Ed25519(IK_sig, "ephemera_auth_v1" || nonce)`.
@@ -357,9 +437,30 @@ impl Account {
                 return Err(ClientError::IdentityChanged);
             }
         }
-        let (sk, initial) = x3dh::initiate(&self.identity, &bundle)?;
+        let cert = match &self.certificate {
+            Some((c, exp)) if *exp > now_secs() => c.clone(),
+            _ => return Err(ClientError::NoCertificate),
+        };
+        let (sk, initial, k_seal) = x3dh::initiate(&self.identity, &bundle)?;
         let ad = x3dh::associated_data(&self.identity.public().sign, &bundle.identity.sign);
         let session = SessionState::initiator(sk, ad, bundle.identity.sign, bundle.spk_pub)?;
+        let mut pending = Pending {
+            ek_a: *initial.ek_a.as_bytes(),
+            spk_id: initial.spk_id,
+            opk_id: initial.opk_id,
+            pq_id: initial.pq_id,
+            pq_ct: initial.pq_ct,
+            sealed: Box::new([0u8; SEALED_LEN]),
+        };
+        // The associated data covers only the clear fields, so a shell
+        // envelope gives the right bytes before the sealed block exists.
+        let aad = pending
+            .envelope(RatchetMessage {
+                enc_header: [0u8; ephemera_wire::ENC_HEADER_LEN],
+                ciphertext: Vec::new(),
+            })
+            .seal_aad();
+        pending.sealed = sealed::seal(&k_seal, &aad, &cert, &self.identity.bind_dh())?;
         let reduced = bundle.is_reduced_forward_secrecy();
         let verified = self.peers.get(peer).map(|p| p.verified).unwrap_or(false);
         self.peers.insert(
@@ -367,13 +468,7 @@ impl Account {
             Peer {
                 identity: bundle.identity.sign,
                 session,
-                pending: Some(Pending {
-                    ek_a: *initial.ek_a.as_bytes(),
-                    spk_id: initial.spk_id,
-                    opk_id: initial.opk_id,
-                    pq_id: initial.pq_id,
-                    pq_ct: initial.pq_ct,
-                }),
+                pending: Some(pending),
                 initial_ek: None,
                 verified,
                 reduced_fs: reduced,
@@ -401,7 +496,6 @@ impl Account {
         body: &[u8],
         now_ms: u64,
     ) -> Result<(Vec<u8>, [u8; 16])> {
-        let my_ik = self.identity.public();
         let p = self.peers.get_mut(peer).ok_or(ClientError::NoSession)?;
         let plaintext = Content {
             content_type,
@@ -414,44 +508,29 @@ impl Account {
         .encode()?;
         let msg = p.session.encrypt(&plaintext)?;
         let envelope = match (&p.pending, p.session.phase) {
-            (Some(pending), SessionPhase::PendingInitial) => PreKeyEnvelope {
-                ik_sig_a: *my_ik.sign.as_bytes(),
-                ik_dh_a: *my_ik.dh.as_bytes(),
-                ik_dh_sig: self.identity.bind_dh().to_bytes(),
-                ek_a: pending.ek_a,
-                spk_id: pending.spk_id,
-                opk_id: pending.opk_id,
-                pq_id: pending.pq_id,
-                pq_ct: pending.pq_ct.0.clone(),
-                inner: msg,
-            }
-            .encode(),
+            (Some(pending), SessionPhase::PendingInitial) => pending.envelope(msg).encode(),
             _ => msg.encode(),
         };
         let id = content::message_id(&envelope);
         Ok((envelope, id))
     }
 
-    /// Decrypt an envelope the relay says came from `from`.
-    pub fn decrypt(&mut self, from: &str, envelope: &[u8]) -> Result<Received> {
+    /// Decrypt an envelope. The relay says nothing about who sent it: the
+    /// sender is the peer whose header key opens it, or the verified sender
+    /// sealed inside a first message (PROTOCOL.md 15.5, 15.6).
+    pub fn decrypt(&mut self, envelope: &[u8]) -> Result<Received> {
         let message_id = content::message_id(envelope);
-        let (plaintext, new_session) = match Envelope::decode(envelope).map_err(CoreError::from)? {
-            Envelope::Ratchet(m) => {
-                let p = self.peers.get_mut(from).ok_or(ClientError::NoSession)?;
-                if p.session.phase == SessionPhase::IdentityChanged {
-                    return Err(ClientError::IdentityChanged);
+        let (from, plaintext, new_session) =
+            match Envelope::decode(envelope).map_err(CoreError::from)? {
+                Envelope::Ratchet(m) => {
+                    let (name, pt) = self.receive_ratchet(&m)?;
+                    (name, pt, false)
                 }
-                let pt = Zeroizing::new(p.session.decrypt(&m)?);
-                if p.session.phase == SessionPhase::Established {
-                    p.pending = None;
-                }
-                (pt, false)
-            }
-            Envelope::PreKey(env) => self.receive_prekey(from, &env)?,
-        };
+                Envelope::PreKey(env) => self.receive_prekey(&env)?,
+            };
         let c = Content::decode(&plaintext)?;
         Ok(Received {
-            from: from.to_string(),
+            from,
             content_type: c.content_type,
             flags: c.flags,
             sent_at_ms: c.sent_at_ms,
@@ -462,36 +541,38 @@ impl Account {
         })
     }
 
+    /// Find the session whose header key opens `m` and decrypt with it.
+    fn receive_ratchet(&mut self, m: &RatchetMessage) -> Result<(String, Zeroizing<Vec<u8>>)> {
+        let name = self
+            .peers
+            .iter()
+            .find(|(_, p)| p.session.recognises(m))
+            .map(|(n, _)| n.clone())
+            .ok_or_else(|| ClientError::Rejected("not for any session".into()))?;
+        let p = self.peers.get_mut(&name).expect("just found");
+        if p.session.phase == SessionPhase::IdentityChanged {
+            return Err(ClientError::IdentityChanged);
+        }
+        let pt = Zeroizing::new(p.session.decrypt(m)?);
+        if p.session.phase == SessionPhase::Established {
+            p.pending = None;
+        }
+        Ok((name, pt))
+    }
+
     fn receive_prekey(
         &mut self,
-        from: &str,
         env: &PreKeyEnvelope,
-    ) -> Result<(Zeroizing<Vec<u8>>, bool)> {
-        let claimed =
-            VerifyingKey::from_bytes(&env.ik_sig_a).map_err(|_| ClientError::Malformed)?;
-        // The agreement key must be signed by the identity we are about to
-        // pin. Without this, a relay pairs someone else's signing key with
-        // its own X25519 key, completes PQXDH, and the safety number still
-        // matches the genuine identity (T-27). Checked before anything else
-        // looks at the envelope.
-        IdentityPublic {
-            sign: claimed,
-            dh: PublicKey::from(env.ik_dh_a),
-        }
-        .verify_binding(&Signature::from_bytes(&env.ik_dh_sig))
-        .map_err(|_| ClientError::Rejected("identity binding signature invalid".into()))?;
-        if let Some(p) = self.peers.get_mut(from) {
-            if p.identity != claimed {
-                // A different key for a known name: the relay may be
-                // substituting identities. Block until the user re-verifies.
-                p.session.phase = SessionPhase::IdentityChanged;
-                return Err(ClientError::IdentityChanged);
-            }
-            // Further messages of a handshake we already completed.
-            if p.initial_ek == Some(env.ek_a) {
-                let pt = p.session.decrypt(&env.inner)?;
-                return Ok((Zeroizing::new(pt), false));
-            }
+    ) -> Result<(String, Zeroizing<Vec<u8>>, bool)> {
+        // 15.5 step 1: further first messages of a handshake we completed.
+        if let Some(name) = self
+            .peers
+            .iter()
+            .find(|(_, p)| p.initial_ek == Some(env.ek_a))
+            .map(|(n, _)| n.clone())
+        {
+            let (_, pt) = self.receive_ratchet(&env.inner)?;
+            return Ok((name, pt, false));
         }
 
         let initial = InitialMessage {
@@ -533,17 +614,41 @@ impl Account {
         // (the same rule as T-22, applied to session creation).
         let mut guard = self.guard.clone();
         guard.admit(&initial, pq.kind)?;
-        let sk = x3dh::respond(
-            &self.identity,
-            spk,
-            opk,
-            pq,
-            &PublicKey::from(env.ik_dh_a),
-            &initial,
+
+        // 15.5 steps 3 to 5: open the sealed block. `sealed::open` checks
+        // the certificate under the pinned relay key, its expiry, and the
+        // sender's own binding signature over the certified agreement key
+        // (T-27, T-28) before returning any key.
+        let agreement = ResponderAgreement::begin(&self.identity, spk, opk, pq, &initial)?;
+        let sender = sealed::open(
+            &agreement.seal_key(),
+            &env.seal_aad(),
+            &env.sealed,
+            &self.relay_verifying_key()?,
+            now_secs(),
         )?;
-        let ad = x3dh::associated_data(&claimed, &self.identity.public().sign);
-        let mut session =
-            SessionState::responder(sk, ad, claimed, StaticSecret::from(spk.secret.to_bytes()))?;
+        let from = sender.username.clone();
+        if from == self.username {
+            return Err(ClientError::Rejected("sealed sender is ourselves".into()));
+        }
+
+        // Step 6: a different key for a known name blocks the session.
+        if let Some(p) = self.peers.get_mut(&from) {
+            if p.identity != sender.ik_sig {
+                p.session.phase = SessionPhase::IdentityChanged;
+                return Err(ClientError::IdentityChanged);
+            }
+        }
+
+        // Step 7.
+        let sk = agreement.finish(spk, &sender.ik_dh)?;
+        let ad = x3dh::associated_data(&sender.ik_sig, &self.identity.public().sign);
+        let mut session = SessionState::responder(
+            sk,
+            ad,
+            sender.ik_sig,
+            StaticSecret::from(spk.secret.to_bytes()),
+        )?;
         let pt = session.decrypt(&env.inner)?;
 
         // Authenticated: commit. One-time keys are deleted now (4.2).
@@ -555,11 +660,11 @@ impl Account {
         if pq_kind == PqKind::OneTime {
             self.pq_one_time.remove(&env.pq_id);
         }
-        let verified = self.peers.get(from).map(|p| p.verified).unwrap_or(false);
+        let verified = self.peers.get(&from).map(|p| p.verified).unwrap_or(false);
         self.peers.insert(
-            from.to_string(),
+            from.clone(),
             Peer {
-                identity: claimed,
+                identity: sender.ik_sig,
                 session,
                 pending: None,
                 initial_ek: Some(env.ek_a),
@@ -567,7 +672,7 @@ impl Account {
                 reduced_fs: env.opk_id == OPK_NONE,
             },
         );
-        Ok((Zeroizing::new(pt), true))
+        Ok((from, Zeroizing::new(pt), true))
     }
 
     /// Safety number with `peer`, twelve groups of five digits.
@@ -651,6 +756,15 @@ impl Account {
         w.u8(self.spk_published as u8);
         w.u8(self.pq_last_resort_published as u8);
         persist::put_guard(&mut w, &self.guard);
+        w.opt32(self.relay_key.as_ref());
+        match &self.certificate {
+            Some((c, exp)) => {
+                w.u8(1);
+                w.bytes(c);
+                w.u64(*exp);
+            }
+            None => w.u8(0),
+        }
         w.u32(self.peers.len() as u32);
         for (name, p) in &self.peers {
             w.bytes(name.as_bytes());
@@ -666,6 +780,7 @@ impl Account {
                     w.u32(pd.opk_id);
                     w.u32(pd.pq_id);
                     w.raw(&pd.pq_ct.0[..]);
+                    w.raw(&pd.sealed[..]);
                 }
                 None => w.u8(0),
             }
@@ -708,6 +823,11 @@ impl Account {
         let spk_published = r.u8()? == 1;
         let pq_last_resort_published = r.u8()? == 1;
         let guard = persist::get_guard(&mut r)?;
+        let relay_key = r.opt32()?;
+        let certificate = match r.u8()? {
+            1 => Some((r.bytes()?.to_vec(), r.u64()?)),
+            _ => None,
+        };
         let mut peers = BTreeMap::new();
         for _ in 0..r.u32()? {
             let name =
@@ -724,6 +844,7 @@ impl Account {
                     opk_id: r.u32()?,
                     pq_id: r.u32()?,
                     pq_ct: KemCiphertext(Box::new(r.arr()?)),
+                    sealed: Box::new(r.arr()?),
                 }),
                 _ => None,
             };
@@ -759,6 +880,8 @@ impl Account {
             pq_last_resort_published,
             guard,
             peers,
+            relay_key,
+            certificate,
         })
     }
 }
@@ -799,6 +922,37 @@ pub fn open_attachment(body: &[u8], ciphertext: &[u8]) -> Result<Zeroizing<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::SigningKey;
+    use ephemera_wire::SenderCertificate;
+
+    /// The test relay's certificate key.
+    fn relay_key() -> SigningKey {
+        SigningKey::from_bytes(&[42u8; 32])
+    }
+
+    /// A certificate for `a`'s keys under `key`, expiring at `expires_at`.
+    fn cert_for(a: &Account, key: &SigningKey, expires_at: u64) -> Vec<u8> {
+        let me = a.identity.public();
+        let c = SenderCertificate {
+            expires_at,
+            ik_sig: *me.sign.as_bytes(),
+            ik_dh: *me.dh.as_bytes(),
+            username: a.username.clone(),
+        };
+        c.encode(&key.sign(&c.signed_message()).to_bytes())
+    }
+
+    /// A new account that has pinned the test relay and holds a certificate,
+    /// as the web client does at start-up.
+    fn account(name: &str) -> Account {
+        let mut a = Account::create(name);
+        a.pin_relay_key(relay_key().verifying_key().as_bytes())
+            .unwrap();
+        let now = now_secs();
+        let cert = cert_for(&a, &relay_key(), now + sealed::CERT_VALIDITY_SECS);
+        a.set_certificate(&cert, now).unwrap();
+        a
+    }
 
     /// Simulates the relay: turns Bob's published keys into the bundle JSON
     /// the server would return, consuming one-time keys as it goes.
@@ -856,15 +1010,17 @@ mod tests {
             .0
     }
 
+    /// Decrypt and check the sender the envelope itself identified.
     fn read(b: &mut Account, from: &str, env: &[u8]) -> String {
-        let r = b.decrypt(from, env).unwrap();
+        let r = b.decrypt(env).unwrap();
+        assert_eq!(r.from, from, "sender worked out from the envelope");
         String::from_utf8(STANDARD.decode(r.body).unwrap()).unwrap()
     }
 
     #[test]
     fn conversation_with_prekey_envelopes_until_first_reply() {
-        let mut alice = Account::create("alice");
-        let mut bob = Account::create("bob");
+        let mut alice = account("alice");
+        let mut bob = account("bob");
         let mut relay = FakeRelay::new(&mut bob);
 
         let info = alice.start_session("bob", &relay.bundle()).unwrap();
@@ -900,23 +1056,32 @@ mod tests {
         assert_eq!(bob.pq_one_time.len(), 99, "the used ML-KEM key is deleted");
     }
 
-    /// A malicious relay pairs Alice's real Ed25519 key with an X25519 key of
-    /// its own and opens a session with Bob as "alice". It can run PQXDH,
-    /// because only `ik_dh` enters the key agreement. Without the binding
-    /// signature, Bob would pin Alice's genuine signing key, so the safety
-    /// number would match the real Alice's and verification would not
-    /// detect the impostor (T-1, keys::IdentityPublic::verify_binding).
+    /// T-27 and T-28 together. A malicious relay holds the certificate key,
+    /// so it can certify any pairing it likes: here Alice's real signing key
+    /// with an X25519 key of its own, enough to run PQXDH with Bob as
+    /// "alice". What it cannot produce is Alice's own signature binding that
+    /// X25519 key, which the sealed block must also carry. Without that
+    /// check Bob would pin Alice's genuine key and the safety number would
+    /// match.
     #[test]
     fn relay_cannot_pair_alices_signing_key_with_its_own_dh_key() {
-        let alice = Account::create("alice");
-        let mut bob = Account::create("bob");
+        let alice = account("alice");
+        let mut bob = account("bob");
         let mut relay = FakeRelay::new(&mut bob);
         let bundle = parse_bundle(&relay.bundle()).unwrap();
 
-        // The relay's own identity: it holds this X25519 private key.
         let relay_id = IdentityKeyPair::generate();
-        let (sk, initial) = x3dh::initiate(&relay_id, &bundle).unwrap();
+        let (sk, initial, k_seal) = x3dh::initiate(&relay_id, &bundle).unwrap();
         let alice_sig = alice.identity.public().sign;
+        let forged_cert = {
+            let c = SenderCertificate {
+                expires_at: now_secs() + 3600,
+                ik_sig: *alice_sig.as_bytes(),
+                ik_dh: *relay_id.public().dh.as_bytes(),
+                username: "alice".into(),
+            };
+            c.encode(&relay_key().sign(&c.signed_message()).to_bytes())
+        };
         let ad = x3dh::associated_data(&alice_sig, &bundle.identity.sign);
         let mut session =
             SessionState::initiator(sk, ad, bundle.identity.sign, bundle.spk_pub).unwrap();
@@ -929,29 +1094,138 @@ mod tests {
         }
         .encode()
         .unwrap();
-        let forged = Envelope::PreKey(PreKeyEnvelope {
-            ik_sig_a: *alice_sig.as_bytes(),
-            ik_dh_a: *relay_id.public().dh.as_bytes(),
-            ik_dh_sig: relay_id.bind_dh().to_bytes(), // the relay cannot sign as Alice
+        let mut env = PreKeyEnvelope {
             ek_a: *initial.ek_a.as_bytes(),
             spk_id: initial.spk_id,
             opk_id: initial.opk_id,
             pq_id: initial.pq_id,
             pq_ct: initial.pq_ct.0.clone(),
+            sealed: Box::new([0u8; SEALED_LEN]),
             inner: session.encrypt(&body).unwrap(),
-        })
-        .encode();
+        };
+        // The relay can only bind the key with its own signature.
+        env.sealed =
+            sealed::seal(&k_seal, &env.seal_aad(), &forged_cert, &relay_id.bind_dh()).unwrap();
+        let forged = Envelope::PreKey(env).encode();
 
         let before = bob.export();
-        assert!(bob.decrypt("alice", &forged).is_err(), "impostor accepted");
+        assert!(bob.decrypt(&forged).is_err(), "impostor accepted");
         assert_eq!(*bob.export(), *before, "nothing pinned, no key consumed");
+    }
+
+    /// Conformance item 24: nothing in clear names the sender, and the
+    /// recipient attributes every message correctly among several sessions.
+    #[test]
+    fn sealed_envelopes_name_nobody_and_senders_are_found() {
+        let mut bob = account("bob");
+        let mut relay = FakeRelay::new(&mut bob);
+        let mut senders: Vec<Account> = ["alice", "carol", "dave"]
+            .iter()
+            .map(|n| account(n))
+            .collect();
+        for a in &mut senders {
+            a.start_session("bob", &relay.bundle()).unwrap();
+        }
+        let contains = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+        for round in 0..3 {
+            for a in &mut senders {
+                let name = a.username.clone();
+                let env = text(a, "bob", &format!("{name} {round}"));
+                let me = a.identity.public();
+                assert!(!contains(&env, name.as_bytes()), "username in clear");
+                assert!(!contains(&env, me.sign.as_bytes()), "signing key in clear");
+                assert!(!contains(&env, me.dh.as_bytes()), "agreement key in clear");
+                assert_eq!(read(&mut bob, &name, &env), format!("{name} {round}"));
+                let reply = text(&mut bob, &name, "ack");
+                assert_eq!(read(a, "bob", &reply), "ack");
+            }
+        }
+        // An envelope for nobody here changes nothing.
+        let mut stranger = account("erin");
+        let mut other = account("frank");
+        let mut other_relay = FakeRelay::new(&mut other);
+        stranger
+            .start_session("frank", &other_relay.bundle())
+            .unwrap();
+        let _ = read(&mut other, "erin", &text(&mut stranger, "frank", "hi"));
+        let not_ours = text(&mut stranger, "frank", "not for bob");
+        let before = bob.export();
+        assert!(bob.decrypt(&not_ours).is_err());
+        assert_eq!(*bob.export(), *before);
+    }
+
+    /// Conformance item 24: certificate checks, each leaving no trace.
+    #[test]
+    fn certificates_are_checked() {
+        let now = now_secs();
+        let day = 24 * 3600;
+
+        // Certificate under a key Bob has not pinned.
+        let mut bob = account("bob");
+        let mut relay = FakeRelay::new(&mut bob);
+        let mut alice = account("alice");
+        let other_relay = SigningKey::from_bytes(&[7u8; 32]);
+        alice.certificate = Some((cert_for(&alice, &other_relay, now + day), now + day));
+        alice.start_session("bob", &relay.bundle()).unwrap();
+        let env = text(&mut alice, "bob", "wrong relay");
+        let before = bob.export();
+        assert!(bob.decrypt(&env).is_err());
+        assert_eq!(*bob.export(), *before);
+
+        // Expired beyond the 30-day grace: refused. Within it: accepted,
+        // since an honest message may wait that long at the relay.
+        let mut late = account("late");
+        let stale = now - sealed::CERT_GRACE_SECS - day;
+        late.certificate = Some((cert_for(&late, &relay_key(), stale), stale));
+        assert_eq!(
+            late.start_session("bob", &relay.bundle()),
+            Err(ClientError::NoCertificate),
+            "an expired certificate is not used to send"
+        );
+        late.certificate = Some((cert_for(&late, &relay_key(), stale), now + day));
+        late.start_session("bob", &relay.bundle()).unwrap();
+        let env = text(&mut late, "bob", "too late");
+        let before = bob.export();
+        assert!(bob.decrypt(&env).is_err());
+        assert_eq!(*bob.export(), *before);
+
+        let mut slow = account("slow");
+        let recent = now - 10 * day;
+        slow.certificate = Some((cert_for(&slow, &relay_key(), recent), now + day));
+        slow.start_session("bob", &relay.bundle()).unwrap();
+        let env = text(&mut slow, "bob", "delivered late");
+        assert_eq!(read(&mut bob, "slow", &env), "delivered late");
+
+        // Our own certificate must certify us, under the pinned key.
+        let mut carol = Account::create("carol");
+        carol
+            .pin_relay_key(relay_key().verifying_key().as_bytes())
+            .unwrap();
+        assert!(carol
+            .set_certificate(&cert_for(&alice, &relay_key(), now + day), now)
+            .is_err());
+        assert!(carol
+            .set_certificate(&cert_for(&carol, &other_relay, now + day), now)
+            .is_err());
+        assert_eq!(
+            carol.pin_relay_key(other_relay.verifying_key().as_bytes()),
+            Err(ClientError::RelayKeyChanged)
+        );
+
+        // No relay key pinned: first messages cannot be checked.
+        let mut fresh = Account::create("fresh");
+        let mut fresh_relay = FakeRelay::new(&mut fresh);
+        let mut dave = account("dave");
+        dave.start_session("fresh", &fresh_relay.bundle()).unwrap();
+        let env = text(&mut dave, "fresh", "hello");
+        assert_eq!(fresh.decrypt(&env), Err(ClientError::NoRelayKey));
     }
 
     /// Conformance item 21 end to end (PROTOCOL.md 7.3, 11).
     #[test]
     fn padding_hides_lengths_and_refuses_oversize_before_the_ratchet_moves() {
-        let mut alice = Account::create("alice");
-        let mut bob = Account::create("bob");
+        let mut alice = account("alice");
+        let mut bob = account("bob");
         let mut relay = FakeRelay::new(&mut bob);
         alice.start_session("bob", &relay.bundle()).unwrap();
 
@@ -1009,8 +1283,8 @@ mod tests {
 
     #[test]
     fn replayed_handshake_from_a_new_ephemeral_is_rejected_after_consumption() {
-        let mut alice = Account::create("alice");
-        let mut bob = Account::create("bob");
+        let mut alice = account("alice");
+        let mut bob = account("bob");
         let mut relay = FakeRelay::new(&mut bob);
         let bundle = relay.bundle();
         alice.start_session("bob", &bundle).unwrap();
@@ -1018,29 +1292,26 @@ mod tests {
         read(&mut bob, "alice", &m);
 
         // Mallory reuses the same bundle with a fresh EK_A: the OPK is gone.
-        let mut mallory = Account::create("alice");
+        let mut mallory = account("alice");
         mallory.start_session("bob", &bundle).unwrap();
         let forged = text(&mut mallory, "bob", "evil");
-        assert!(bob.decrypt("alice", &forged).is_err());
+        assert!(bob.decrypt(&forged).is_err());
     }
 
     #[test]
     fn changed_identity_blocks_until_accepted() {
-        let mut alice = Account::create("alice");
-        let mut bob = Account::create("bob");
+        let mut alice = account("alice");
+        let mut bob = account("bob");
         let mut relay = FakeRelay::new(&mut bob);
         alice.start_session("bob", &relay.bundle()).unwrap();
         let m = text(&mut alice, "bob", "hello");
         read(&mut bob, "alice", &m);
 
         // A different "alice" (a substituted key) writes to Bob.
-        let mut imposter = Account::create("alice");
+        let mut imposter = account("alice");
         imposter.start_session("bob", &relay.bundle()).unwrap();
         let evil = text(&mut imposter, "bob", "it's me, honest");
-        assert_eq!(
-            bob.decrypt("alice", &evil),
-            Err(ClientError::IdentityChanged)
-        );
+        assert_eq!(bob.decrypt(&evil), Err(ClientError::IdentityChanged));
         assert_eq!(bob.peer_status("alice")["identity_changed"], true);
         assert!(
             bob.encrypt("alice", content::TYPE_TEXT, 0, 0, b"x", 1)
@@ -1056,8 +1327,8 @@ mod tests {
 
     #[test]
     fn export_and_import_preserve_everything() {
-        let mut alice = Account::create("alice");
-        let mut bob = Account::create("bob");
+        let mut alice = account("alice");
+        let mut bob = account("bob");
         let mut relay = FakeRelay::new(&mut bob);
         alice.start_session("bob", &relay.bundle()).unwrap();
         let m1 = text(&mut alice, "bob", "before restart");
@@ -1076,7 +1347,7 @@ mod tests {
 
     #[test]
     fn replenish_and_rotation() {
-        let mut bob = Account::create("bob");
+        let mut bob = account("bob");
         bob.pending_publication().unwrap();
         bob.mark_published();
         assert!(!bob.replenish(&json!({ "one_time": 60, "pq_one_time": 60 })));
@@ -1101,8 +1372,8 @@ mod tests {
 
     #[test]
     fn bundle_without_ml_kem_key_is_refused() {
-        let mut alice = Account::create("alice");
-        let mut bob = Account::create("bob");
+        let mut alice = account("alice");
+        let mut bob = account("bob");
         let mut relay = FakeRelay::new(&mut bob);
         let mut b = relay.bundle();
         b.as_object_mut().unwrap().remove("pq_pub");

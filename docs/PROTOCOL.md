@@ -1,8 +1,8 @@
 # Protocol specification
 
 **Project:** `ephemera`
-**Version:** 0.8
-**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3). v0.7 pads every message and attachment (§7.3, closing O-4). v0.8 binds the initiator's agreement key to its identity in every first message (§4.2, §6.2; THREAT-MODEL.md T-27).
+**Version:** 0.9
+**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3). v0.7 pads every message and attachment (§7.3, closing O-4). v0.8 binds the initiator's agreement key to its identity in every first message (§4.2, §6.2; THREAT-MODEL.md T-27). v0.9 encrypts ratchet headers (§5.8) and seals the sender (§15): the relay no longer learns or stores who sent anything.
 **Companion document:** `THREAT-MODEL.md` — goal and threat IDs referenced here (`G-*`, `T-*`) are defined there.
 
 Requirement keywords (MUST, SHOULD, MAY) follow RFC 2119.
@@ -179,25 +179,41 @@ Then:
 
 ### 5.1 Initialisation
 
-Alice, after X3DH, holds `SK` and Bob's `SPK_B` as his initial ratchet public key:
+Both parties first derive the initial header keys (§5.8) from `SK`:
+
+```
+HK_A || NHK_B = HKDF-SHA-256(ikm = SK, salt = [0u8; 32],
+                             info = "ephemera_hk_v1", len = 64)
+```
+
+Alice, after PQXDH, holds `SK` and Bob's `SPK_B` as his initial ratchet public key:
 
 ```
 RK_0 = SK
 generate ratchet keypair (rpriv_A, rpub_A)
-(RK_1, CK_send) = KDF_RK(RK_0, X25519(rpriv_A, SPK_B))
+(RK_1, CK_send, NHK_send) = KDF_RK(RK_0, X25519(rpriv_A, SPK_B))
 CK_recv = None
+HK_send = HK_A    HK_recv = None    NHK_recv = NHK_B
 ```
 
-Bob initialises with `RK_0 = SK`, his ratchet keypair set to the SPK pair, and both chains empty. He performs his first DH ratchet step on receipt of Alice's first message.
+Bob initialises with `RK_0 = SK`, his ratchet keypair set to the SPK pair, both chains empty, and:
+
+```
+HK_send = None    NHK_send = NHK_B    HK_recv = None    NHK_recv = HK_A
+```
+
+He performs his first DH ratchet step on receipt of Alice's first message, whose header opens under `NHK_recv`.
 
 ### 5.2 Root KDF
 
 ```
 KDF_RK(rk, dh_out):
   okm = HKDF-SHA-256(ikm = dh_out, salt = rk,
-                     info = "ephemera_ratchet_root_v1", len = 64)
-  return (okm[0..32] as RK', okm[32..64] as CK)
+                     info = "ephemera_ratchet_root_v2", len = 96)
+  return (okm[0..32] as RK', okm[32..64] as CK, okm[64..96] as NHK)
 ```
+
+`NHK` is the next header key for the chain being created (§5.8). The label changed from `_v1` when the output grew, so no v1 derivation is ever mistaken for a v2 one.
 
 ### 5.3 Chain KDF
 
@@ -221,7 +237,7 @@ Because `MK` is unique per message, `aead_nonce` is unique per key and the 192-b
 
 ### 5.5 Skipped keys
 
-On receiving a message with `n` greater than expected, the receiver advances the chain and stores intermediate `MK`s keyed by `(ratchet_pub, n)`.
+On receiving a message with `n` greater than expected, the receiver advances the chain and stores intermediate `MK`s keyed by `(HK, n)`, where `HK` is the header key of the chain they belong to (§5.8).
 
 - `MAX_SKIP = 1000` per chain. Exceeding it aborts processing of that message and MUST NOT partially mutate session state (T-6).
 - `MAX_STORED_SKIPPED = 2000` across the session, evicted oldest-first.
@@ -241,9 +257,11 @@ SessionState
   ratchet_pub         : [u8; 32]
   remote_ratchet_pub  : Option<[u8; 32]>
   ck_send, ck_recv    : Option<[u8; 32]>
+  hk_send, hk_recv    : Option<[u8; 32]>   header keys (§5.8)
+  nhk_send, nhk_recv  : Option<[u8; 32]>   next header keys
   n_send, n_recv      : u32
   pn                  : u32
-  skipped             : Map<([u8;32], u32), (MessageKey, Instant)>
+  skipped             : Map<(HeaderKey, u32), (MessageKey, stored_at)>
 ```
 
 Every secret-bearing field MUST be `ZeroizeOnDrop`.
@@ -268,6 +286,30 @@ Established ◄─────────────────────�
 
 `IdentityChanged` is terminal until the user acts. Clients MUST block sending and MUST display a hard warning (T-1). Auto-accepting a changed identity key defeats the only defence against a malicious relay.
 
+### 5.8 Header encryption
+
+The header (`ratchet_pub`, `pn`, `n`) is encrypted, following the Double Ratchet specification's "Double Ratchet with header encryption". With headers in clear, the relay could link messages into chains, count them, and see each ratchet turnover. With sealed sender (§15) the header key is also how a recipient recognises which session, and so which sender, a message belongs to.
+
+```
+header     = ratchet_pub (32) || pn (4) || n (4)                       40 bytes
+enc_header = nonce (24, random) || XChaCha20-Poly1305(HK_send, nonce,
+                                     aad = AD_ident, header)          80 bytes
+```
+
+A header key protects every header in its chain, so its nonce is random; 192 bits makes a collision negligible.
+
+**Sending** is as in §5 with the header encrypted under `HK_send`. The message body's associated data is everything in the envelope before the ciphertext, which includes `enc_header`, followed by `AD_ident` (§6.3).
+
+**Receiving.** The receiver tries, in order, stopping at the first header that opens:
+
+1. Each distinct header key among the stored skipped keys. If the header opens and `(HK, n)` is stored, that skipped key decrypts the body. If it opens but `(HK, n)` is not stored, continue: skipped keys of the *current* chain are stored under `HK_recv`, so a header that opens here can still be the next new message. A replay finds no stored key and no unused chain position, and fails at step 2 or 3.
+2. `HK_recv`. The header's `ratchet_pub` MUST equal `remote_ratchet_pub`; otherwise reject.
+3. `NHK_recv`. This is a new chain from the peer: store skipped keys of the current chain up to `pn` under `HK_recv`, then perform the DH ratchet step of §5 with `HK_send = NHK_send`, `HK_recv = NHK_recv`, and both `KDF_RK` calls producing the new `NHK_recv` and `NHK_send`.
+
+If no header opens, the message is not for this session. Everything happens on a copy of the session and commits only when the body's AEAD verifies, exactly as §5.5 requires: a header that opens is not yet an authenticated message.
+
+**Cost.** Each incoming message costs one 80-byte AEAD trial per distinct skipped header key plus two, per session tried (§15.6). Skipped keys are bounded by `MAX_STORED_SKIPPED`, so this is bounded too.
+
 ---
 
 ## 6. Wire format
@@ -277,7 +319,7 @@ Established ◄─────────────────────�
 ```
 Offset  Size  Field
 0       4     magic       = "EPHM"
-4       1     version     = 0x03
+4       1     version     = 0x04
 5       1     type        0x01 PreKeyEnvelope | 0x02 RatchetMessage
 6       2     reserved    = 0x0000, MUST be zero, receiver MUST reject otherwise
 8       ...   body
@@ -288,28 +330,26 @@ Offset  Size  Field
 **PreKeyEnvelope (type 0x01)**
 
 ```
-0    32   ik_sig_a
-32   32   ik_dh_a
-64   64   ik_dh_sig  Ed25519 by ik_sig_a over "ephemera_ikdh_v1" || ik_dh_a (§4.2)
-128  32   ek_a
-160  4    spk_id
-164  4    opk_id
-168  4    pq_id
-172  1088 pq_ct      ML-KEM-768 ciphertext
-1260 4    inner_len
-1264 ...  inner      a complete RatchetMessage, magic and all
+0    32   ek_a
+32   4    spk_id
+36   4    opk_id
+40   4    pq_id
+44   1088 pq_ct      ML-KEM-768 ciphertext
+1132 274  sealed     nonce (24) || AEAD(sender block) (250), §15.4
+1406 4    inner_len
+1410 ...  inner      a complete RatchetMessage, magic and all
 ```
 
-Version `0x01` envelopes, which had no `pq_id` or `pq_ct`, and version `0x02` envelopes, which had no `ik_dh_sig`, MUST be rejected.
+Nothing in clear identifies the sender. Their identity keys, the binding signature of §4.2 step 0 and the relay's certificate for them are inside `sealed`.
+
+Versions `0x01` (no `pq_ct`), `0x02` (no `ik_dh_sig`) and `0x03` (sender and ratchet header in clear) MUST be rejected.
 
 **RatchetMessage (type 0x02)**
 
 ```
-0    32   ratchet_pub
-32   4    pn        previous sending chain length
-36   4    n         message number in current chain
-40   4    ct_len
-44   ...   ciphertext
+0    80   enc_header  nonce (24) || AEAD(ratchet_pub || pn || n) (56), §5.8
+80   4    ct_len
+84   ...  ciphertext
 ```
 
 ### 6.3 Associated data
@@ -318,9 +358,9 @@ Version `0x01` envelopes, which had no `pq_id` or `pq_ct`, and version `0x02` en
 AD = envelope_header(8 bytes) || body_header || AD_ident
 ```
 
-where `body_header` is every byte of the body preceding `ciphertext`. This binds the ratchet public key, `pn`, `n`, and both identities into the AEAD tag, so headers cannot be swapped between messages or replayed into another session (T-7).
+where `body_header` is every byte of the body preceding `ciphertext`: for a `RatchetMessage`, `enc_header` and `ct_len`. This binds the encrypted header and both identities into the AEAD tag, so headers cannot be swapped between messages or replayed into another session (T-7).
 
-Headers are **not** encrypted in v1. An observer sees ratchet public keys and message counters, which permits conversation linkage at the relay. Header encryption is deferred; tracked as residual risk in the threat model alongside R-3.
+Headers are encrypted (§5.8). The relay sees neither ratchet public keys nor message counters.
 
 ### 6.4 Size limits
 
@@ -487,6 +527,8 @@ The relay stores and forwards. It performs no cryptographic operation on user co
 | `POST` | `/v1/blobs` | Upload attachment ciphertext, returns `blob_id` |
 | `GET` | `/v1/blobs/{blob_id}` | Retrieve; atomic consume for one-view (§8.1) |
 | `GET` | `/v1/turn` | Short-lived TURN credentials for one call (§13.5) |
+| `GET` | `/v1/relay-key` | The relay's Ed25519 certificate key; no token needed (§15.2) |
+| `GET` | `/v1/certificate` | A sender certificate for the caller (§15.3) |
 | `GET` | `/*` | The web client, when the relay is started with `WEB_DIR` (§14.2) |
 
 Every route except registration, the two authentication routes and the health checks requires a session token. Bundle fetches are rate-limited per caller (T-2). The relay verifies every prekey signature on upload against the caller's `IK_sig` and stores nothing from a request that contains a bad one; like the registration check, this keeps unusable rows out of the database and is not a guarantee clients may rely on (T-1).
@@ -547,12 +589,12 @@ A WebSocket MUST NOT outlive the token that opened it. The relay closes the conn
 | client → relay | `{"type":"send","ref":R,"to":USERNAME,"body":B64}` | Queue an envelope. `ref` is the client's reference, at most 64 bytes |
 | relay → client | `{"type":"sent","ref":R}` | Queued |
 | relay → client | `{"type":"error","ref":R,"code":C}` | Refused: `bad_envelope`, `unknown_recipient`, `bad_recipient`, `mailbox_full`, `rate_limited`, `bad_frame`, `internal` |
-| relay → client | `{"type":"envelope","id":UUID,"from":USERNAME,"body":B64}` | A queued envelope |
+| relay → client | `{"type":"envelope","id":UUID,"body":B64}` | A queued envelope. There is no sender field (§15) |
 | client → relay | `{"type":"ack","id":UUID}` | Received; the relay deletes it |
 
 The relay validates only what routing needs: base64, the 64 KiB ceiling (§6.4) and the envelope structure. Delivery is at-least-once: an envelope is redelivered on reconnect until acknowledged, and duplicates are harmless because the ratchet rejects replays (T-5). On acknowledgement the row is deleted. Undelivered envelopes are deleted after 30 days. Each account may hold 10,000 queued envelopes and send 600 per minute.
 
-`from` is the relay's claim. It tells the recipient which session to try, and nothing more: `AD_ident` binds both identities into every AEAD tag (§6.3), so a relay that lies about `from` produces a message that fails to decrypt, not one attributed to the wrong person.
+The relay stores an envelope as its id, recipient, body and arrival time, and nothing about who sent it. It knows the sending account at the moment an envelope arrives, because the socket is authenticated, and uses that only for the in-memory rate limit. The recipient works out the sender itself (§15.5, §15.6).
 
 ### 10.4 Blobs
 
@@ -591,6 +633,8 @@ The relay validates only what routing needs: base64, the 64 KiB ceiling (§6.4) 
 20. **Safety numbers** — both parties MUST compute the same 60 digits, and substituting either identity key MUST change them.
 21. **Padding** — a 2-byte and a 200-byte text MUST produce envelopes of identical length; a body that does not fit 32,768 bytes MUST be refused before the ratchet advances; non-zero padding or a non-canonical length MUST be rejected; Padmé MUST match the formula in §7.3 and stay within 12% overhead.
 22. **Identity binding** — a `PreKeyEnvelope` whose `ik_dh_a` is not signed by `ik_sig_a` MUST be rejected before any key agreement, pin or prekey consumption, including when `ik_sig_a` is a genuine identity key (T-27).
+23. **Header encryption** — no envelope in a conversation, first messages included, contains a ratchet public key or a counter in clear; out-of-order delivery across ratchet steps still decrypts; a tampered header or body, or a replay, leaves the session unchanged.
+24. **Sealed sender** — no envelope contains the sender's username or identity keys in clear; the recipient identifies the sender among several sessions; a certificate under another relay key, one expired beyond the grace period, or one whose keys do not match the sealed binding signature MUST be rejected with no state changed.
 
 Tests 4–6 SHOULD additionally be expressed as `proptest` properties over randomised delivery orderings.
 
@@ -600,7 +644,7 @@ Tests 4–6 SHOULD additionally be expressed as `proptest` properties over rando
 
 | ID | Item |
 |---|---|
-| O-1 | Header encryption to reduce relay-side linkability |
+| O-1 | ~~Header encryption to reduce relay-side linkability~~ — resolved in v0.9, §5.8, with sealed sender (§15) |
 | O-2 | Sealed sender; interacts with the auth model in §10 |
 | O-3 | ~~SFrame key derivation for calls~~ — resolved in v0.5, §13.2 |
 | O-4 | ~~Bucketed padding for envelope sizes~~ — resolved in v0.7, §7.3 |
@@ -682,7 +726,7 @@ If the relay has no TURN server (`/v1/turn` answers 404), or the browser cannot 
 
 ### 14.1 State encoding
 
-Account and session state is a versioned binary encoding (`STATE_VERSION` = 1): the identity, current and previous signed prekeys, one-time and PQ prekeys with their publication marks, the replay guard, and each peer's pinned identity, verification flag and ratchet state. Decoding rejects truncated input and unknown versions. The encoding holds private keys in clear, so it MUST only ever be written encrypted (§14.2).
+Account and session state is a versioned binary encoding (`STATE_VERSION` = 2): the identity, current and previous signed prekeys, one-time and PQ prekeys with their publication marks, the replay guard, the pinned relay key and the current sender certificate (§15), and each peer's pinned identity, verification flag and ratchet state including header keys (§5.8). Version 1 state is rejected: nothing has been deployed, so there is no migration path. Decoding rejects truncated input and unknown versions. The encoding holds private keys in clear, so it MUST only ever be written encrypted (§14.2).
 
 The client persists state after every ratchet step and before the resulting envelope leaves the device, so a crash can lose a message but never reuse a message key.
 
@@ -703,3 +747,64 @@ The relay speaks plain HTTP and MUST NOT listen on a public interface. A TLS ter
 - pass the relay's security headers (§14.2) through unchanged.
 
 For the protocol, this layer is defence in depth. For the web client it is not: it is what authenticates the code the browser runs (THREAT-MODEL.md TA-5, T-26).
+
+---
+
+## 15. Sealed sender
+
+### 15.1 What it hides, and what it does not
+
+The relay does not store, deliver or log who sent an envelope or a blob. Envelope bytes contain no sender identity and no ratchet key: first messages seal them (§15.4), and ordinary messages encrypt their headers (§5.8). A database seized or disclosed after the fact (ADV-3, ADV-7) shows who received messages and when, not who sent them.
+
+It does not hide:
+
+- **The sender at the moment of sending.** Sockets are authenticated, so a relay that is malicious *at that moment* can record who sent each envelope. Sealed sender protects what is kept, not what a live adversary watches (THREAT-MODEL.md R-10).
+- **Timing.** An envelope that arrives from one socket and is delivered to another a moment later links the two to anyone watching both.
+- **A pre-reply burst.** Every first message of one handshake carries the same `EK_A` in clear, so the relay can tell they belong together.
+
+### 15.2 Relay key
+
+On first start the relay generates an Ed25519 key, stores it in its database, and serves the public half at `GET /v1/relay-key`. Clients pin it the first time they see it and refuse a different one afterwards (`relay_key_changed`). The key only signs sender certificates; it protects no content, and a relay that misuses it is caught by the checks in §15.5.
+
+### 15.3 Sender certificates
+
+`GET /v1/certificate` returns a certificate for the caller's own registered keys:
+
+```
+body = 0x01 || expires_at (8, unix seconds) || ik_sig (32) || ik_dh (32)
+          || username_len (1) || username
+cert = body || Ed25519(relay_key, "ephemera_cert_v1" || body)
+```
+
+Certificates are valid for 7 days. Clients refresh theirs when less than a day remains. A recipient accepts a certificate until 30 days after `expires_at`, because a message may legitimately wait that long in the relay (§10.3); a stricter check would reject honest messages delivered late.
+
+The certificate is the relay vouching that `username` registered these keys, which is exactly what the relay's `from` field used to claim, so sealing removes nothing from authentication. It is not trusted beyond that: the binding signature of §4.2 step 0, the pinned identity and the safety number all still apply (T-27, T-28).
+
+### 15.4 Sealing a first message
+
+The initiator derives a sealing key from the parts of PQXDH the responder can compute without knowing who the initiator is:
+
+```
+k_seal = HKDF-SHA-256(ikm = F || DH2 || DH3 [|| DH4] || SS, salt = [0u8; 32],
+                      info = "ephemera_seal_v1", len = 32)
+
+block  = cert, zero-padded to 170 bytes || ik_dh_sig (64)           234 bytes
+sealed = nonce (24, random) || XChaCha20-Poly1305(k_seal, nonce,
+                                  aad = every envelope byte before sealed, block)
+```
+
+`DH2`, `DH3`, `DH4` and `SS` are the PQXDH values of §4.1. Because `SS` is included, recorded first messages keep the sender's identity sealed against a future quantum computer, as they keep the content (ADV-8). Padding the certificate to its maximum length keeps the username's length out of the envelope size. The initiator seals once per handshake and reuses the sealed bytes in every first message it sends before the reply.
+
+### 15.5 Receiving a first message
+
+1. If a session already has this `EK_A` as its initial ephemeral key, the envelope continues that handshake: decrypt `inner` with that session (§15.6) and stop.
+2. Look up the prekeys named by `spk_id`, `opk_id` and `pq_id`, and apply the replay checks of §4.2.
+3. Compute `DH2`, `DH3`, `DH4`, `SS` and `k_seal`, and open `sealed`. Reject if it does not open.
+4. Verify the certificate under the pinned relay key and its expiry under §15.3.
+5. Verify `ik_dh_sig` over the certificate's `ik_dh` with its `ik_sig` (§4.2 step 0). The relay could issue a certificate pairing someone's signing key with an agreement key of its own; this check is what stops that.
+6. If a different identity is pinned for this username, enter `IdentityChanged` (§5.7).
+7. Complete PQXDH with the certificate's `ik_dh` as `IK_dh_A`, build the session and decrypt `inner`. Commit nothing, consume no prekey and pin nothing unless this succeeds.
+
+### 15.6 Receiving an ordinary message
+
+The recipient tries each session's header keys (§5.8) until one opens the header, and that session's peer is the sender. If none does, the envelope is dropped silently, as for any undecryptable message. The cost is one header trial per distinct skipped header key plus two, per session; a client with a few hundred contacts spends well under a millisecond on an envelope that matches nothing.

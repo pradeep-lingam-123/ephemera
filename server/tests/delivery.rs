@@ -4,10 +4,7 @@ mod common;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use common::{parse_bundle, relay, ws_close_code, ws_connect, ws_next, ws_send, User};
-use ephemera_core::ratchet::SessionState;
-use ephemera_core::x3dh::{self, ReplayGuard};
-use ephemera_wire::{Envelope, PreKeyEnvelope};
+use common::{relay, ws_close_code, ws_connect, ws_next, ws_send, User};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
@@ -24,10 +21,10 @@ async fn pair(r: &common::Relay) -> (User, User) {
 /// Any structurally valid envelope; the relay cannot tell real ciphertext
 /// from noise, and these tests are about routing.
 fn some_envelope(n: u32) -> String {
+    let mut enc_header = [7u8; ephemera_wire::ENC_HEADER_LEN];
+    enc_header[..4].copy_from_slice(&n.to_be_bytes());
     let m = ephemera_wire::RatchetMessage {
-        ratchet_pub: [7; 32],
-        pn: 0,
-        n,
+        enc_header,
         ciphertext: vec![0xAB; 48],
     };
     STANDARD.encode(m.encode())
@@ -62,7 +59,10 @@ async fn queued_while_offline_then_deleted_on_ack(db: PgPool) {
     let mut b = ws_connect(&r, bob.token.as_deref()).await.expect("connect");
     let frame = ws_next(&mut b, 5).await.expect("envelope");
     assert_eq!(frame["type"], "envelope");
-    assert_eq!(frame["from"], "alice", "the relay says who sent it");
+    assert!(
+        frame.get("from").is_none(),
+        "the relay does not say who sent it (15)"
+    );
     assert_eq!(frame["body"], some_envelope(0));
 
     ws_send(&mut b, json!({"type": "ack", "id": frame["id"]})).await;
@@ -158,99 +158,6 @@ async fn websocket_needs_a_token_and_closes_when_it_expires(db: PgPool) {
         Some(4001),
         "a connection never outlives its token (PROTOCOL.md 10.2)"
     );
-}
-
-/// Everything at once: bundle from the relay, PQXDH, a PreKeyEnvelope over
-/// the WebSocket, decryption on the far side, and a reply.
-#[sqlx::test(migrations = "./migrations")]
-async fn end_to_end_encrypted_message_through_the_relay(db: PgPool) {
-    let r = relay(db).await;
-    let (alice, mut bob) = pair(&r).await;
-    bob.publish(3).await;
-
-    let bundle = parse_bundle(
-        &alice
-            .get("/v1/keys/bob")
-            .await
-            .json::<Value>()
-            .await
-            .unwrap(),
-    );
-    let (sk_a, initial) = x3dh::initiate(&alice.id, &bundle).expect("initiate");
-    let ad = x3dh::associated_data(&alice.id.public().sign, &bob.id.public().sign);
-    let mut sa = SessionState::initiator(sk_a, ad, bob.id.public().sign, bundle.spk_pub).unwrap();
-    let inner = sa.encrypt(b"hello bob, post-quantum").unwrap();
-    let env = PreKeyEnvelope {
-        ik_sig_a: *alice.id.public().sign.as_bytes(),
-        ik_dh_a: *alice.id.public().dh.as_bytes(),
-        ik_dh_sig: alice.id.bind_dh().to_bytes(),
-        ek_a: *initial.ek_a.as_bytes(),
-        spk_id: initial.spk_id,
-        opk_id: initial.opk_id,
-        pq_id: initial.pq_id,
-        pq_ct: initial.pq_ct.0.clone(),
-        inner,
-    };
-
-    let mut a = ws_connect(&r, alice.token.as_deref()).await.unwrap();
-    let mut b = ws_connect(&r, bob.token.as_deref()).await.unwrap();
-    ws_send(
-        &mut a,
-        json!({"type": "send", "ref": "hello", "to": "bob",
-                            "body": STANDARD.encode(env.encode())}),
-    )
-    .await;
-    assert_eq!(ws_next(&mut a, 5).await.unwrap()["type"], "sent");
-
-    let frame = ws_next(&mut b, 5).await.expect("delivered");
-    let bytes = STANDARD.decode(frame["body"].as_str().unwrap()).unwrap();
-    let Envelope::PreKey(got) = Envelope::decode(&bytes).unwrap() else {
-        panic!("expected a PreKeyEnvelope");
-    };
-
-    let initial_b = x3dh::InitialMessage {
-        ek_a: x25519_dalek::PublicKey::from(got.ek_a),
-        spk_id: got.spk_id,
-        opk_id: got.opk_id,
-        pq_id: got.pq_id,
-        pq_ct: ephemera_core::kem::KemCiphertext(got.pq_ct.clone()),
-    };
-    let pq = bob.pq(got.pq_id);
-    ReplayGuard::new().admit(&initial_b, pq.kind).unwrap();
-    let sk_b = x3dh::respond(
-        &bob.id,
-        &bob.spk,
-        bob.opk(got.opk_id),
-        pq,
-        &x25519_dalek::PublicKey::from(got.ik_dh_a),
-        &initial_b,
-    )
-    .unwrap();
-    let mut sb = SessionState::responder(
-        sk_b,
-        ad,
-        alice.id.public().sign,
-        x25519_dalek::StaticSecret::from(*bob.spk.secret.as_bytes()),
-    )
-    .unwrap();
-    assert_eq!(sb.decrypt(&got.inner).unwrap(), b"hello bob, post-quantum");
-    ws_send(&mut b, json!({"type": "ack", "id": frame["id"]})).await;
-
-    let reply = sb.encrypt(b"hi alice").unwrap();
-    ws_send(
-        &mut b,
-        json!({"type": "send", "ref": "r", "to": "alice",
-                            "body": STANDARD.encode(reply.encode())}),
-    )
-    .await;
-    assert_eq!(ws_next(&mut b, 5).await.unwrap()["type"], "sent");
-    let back = ws_next(&mut a, 5).await.expect("reply delivered");
-    let Envelope::Ratchet(m) =
-        Envelope::decode(&STANDARD.decode(back["body"].as_str().unwrap()).unwrap()).unwrap()
-    else {
-        panic!("expected a RatchetMessage");
-    };
-    assert_eq!(sa.decrypt(&m).unwrap(), b"hi alice");
 }
 
 async fn upload(u: &User, to: &str, one_view: bool, bytes: Vec<u8>) -> reqwest::Response {

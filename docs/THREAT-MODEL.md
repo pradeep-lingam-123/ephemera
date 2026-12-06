@@ -2,7 +2,7 @@
 
 **Project:** `ephemera` (working name)
 **Document status:** Phases 1 to 5 implemented
-**Version:** 0.8
+**Version:** 0.9
 **Last reviewed:** 2026-12-05
 
 ---
@@ -155,11 +155,13 @@ Listing these is a security control in its own right: a guarantee the UI implies
 |---|---|---|
 | T-17 | Push notification payload leaks message content to APNs/FCM | Push carries a wake signal only; zero message content, zero sender identity |
 | T-18 | Platform cloud backup exfiltrates the local key store or message DB | Explicit backup exclusion (`allowBackup=false`, iCloud exclusion attributes); documented in the deployment guide |
-| T-19 | Server logs retain routing metadata beyond operational need | No message-level logging; IP logs disabled at the reverse proxy; delivery records deleted on acknowledgement, undelivered envelopes and blobs after 30 days; tokens and blob recipients travel in headers, never URLs |
+| T-19 | Server logs retain routing metadata beyond operational need | No message-level logging; IP logs disabled at the reverse proxy; delivery records deleted on acknowledgement, undelivered envelopes and blobs after 30 days; tokens and blob recipients travel in headers, never URLs. Sealed sender (PROTOCOL.md §15): envelopes and blobs are stored without a sender, delivery frames carry none, and envelope bytes contain no sender identity or ratchet key, so a seized database shows recipients and times only |
 | T-20 | Dependency compromise in the supply chain | `cargo-audit` and `cargo-deny` in CI as blocking checks; lockfile committed; SBOM generated per release |
 | T-21 | Username enumeration via registration or lookup timing | Constant-time-ish uniform responses on lookup; per-IP rate limiting; accepted as low severity (A-7) |
 | T-26 | A network attacker modifies the web client in transit and injects script that reads keys or plaintext | TLS 1.3 only, HSTS so browsers refuse plain HTTP after the first visit, and a CSP with no inline script, so injected markup cannot run. X25519MLKEM768 preferred, so recorded handshakes stay confidential (PROTOCOL.md §14.3). Does not cover the operator serving modified code (R-9) |
 | T-27 | The relay impersonates a user to someone they have never talked to, by pairing the victim's real Ed25519 identity key with an X25519 key it controls in a first message. It completes PQXDH, the recipient pins the genuine signing key, and the safety number matches | The first message carries the victim's own signature binding the two keys (PROTOCOL.md §4.2 step 0, §6.2), checked before the key is used. The relay cannot forge it. Conformance item 22 |
+| T-28 | The relay issues a sender certificate pairing a victim's username and signing key with an agreement key it controls, to impersonate the victim in a first message | The sealed block also carries the victim's own binding signature over the agreement key, which the relay cannot forge (PROTOCOL.md §15.5 step 5); pinned identities and safety numbers apply as before. The relay key is pinned on first use, so a swapped key is refused |
+| T-29 | Garbage envelopes force trial decryption of every header against every session | Each trial is one 80-byte AEAD; the cost per envelope is bounded by sessions × (distinct skipped header keys + 2), and skipped keys are capped (T-6). The relay rate-limits sends per account (600 per minute) |
 
 
 ---
@@ -189,6 +191,7 @@ This feature attracts more overclaiming than any other, so it is specified exact
 | R-7 | Identity signatures are Ed25519 only, and `IK_sig` has no rotation path, so moving identities to ML-DSA needs a cross-signed rotation flow | Forging needs a quantum computer at the time of attack, so nothing recorded today becomes forgeable | Before NIST's 2030 deprecation date |
 | R-8 | TURN sees call metadata: frame sizes and timing, and for video the first 10 bytes of key frames and 3 of delta frames, which reveal key-frame timing and the resolution | The VP8 depacketizer needs those bytes to find key frames. They are authenticated as SFrame metadata, so TURN can read them but not change them | Revisit with the SFrame RTP payload format |
 | R-9 | The relay operator serves the web client, so a malicious or compelled operator (ADV-3, ADV-7) can give one user a modified client that leaks their keys. TLS cannot help: the operator holds the certificate. Nothing in the browser detects it | Every web-delivered E2EE client has this property. Native apps with reproducible builds, or a code-transparency log the browser checks, close it | With the Android client (R-4) |
+| R-10 | Sealed sender protects what the relay keeps, not what it sees live. Sockets are authenticated, so a relay malicious at the moment of sending can record each envelope's sender; timing links a send to the delivery that follows it; first messages of one handshake share `EK_A` in clear | Hiding the sender from a live relay needs anonymous submission (no authenticated socket) and abuse controls without identity, a different design. What is closed is the stored record: ADV-3 and ADV-7 after the fact | Not planned |
 
 ---
 
@@ -252,3 +255,14 @@ Re-open this document when any of the following occur:
   is; confirmed with a test that succeeded against the old code. Fixed by
   carrying and checking the binding signature, with wire version 0x03 so
   older first messages are refused.
+- **O-1 and the rationale for header encryption, v0.8 → v0.9.** NEXT.md
+  argued header encryption would stop a future quantum computer attacking
+  the ratchet through its visible public keys. It would not, and the ratchet
+  does not need it: every root key is derived from the previous one,
+  starting from the PQXDH secret, so recovering every X25519 output still
+  yields no root key without that first one. CRYPTO-INVENTORY.md §5.1
+  described the pre-PQXDH design and its reasoning was carried forward
+  without rechecking. The real value of header encryption is metadata, and
+  only once the relay no longer knows senders, so it was built together with
+  sealed sender rather than alone. Caught when writing the spec, before any
+  code.
