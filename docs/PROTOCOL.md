@@ -1,8 +1,8 @@
 # Protocol specification
 
 **Project:** `ephemera`
-**Version:** 0.9
-**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3). v0.7 pads every message and attachment (§7.3, closing O-4). v0.8 binds the initiator's agreement key to its identity in every first message (§4.2, §6.2; THREAT-MODEL.md T-27). v0.9 encrypts ratchet headers (§5.8) and seals the sender (§15): the relay no longer learns or stores who sent anything.
+**Version:** 0.10
+**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3). v0.7 pads every message and attachment (§7.3, closing O-4). v0.8 binds the initiator's agreement key to its identity in every first message (§4.2, §6.2; THREAT-MODEL.md T-27). v0.9 encrypts ratchet headers (§5.8) and seals the sender (§15): the relay no longer learns or stores who sent anything. v0.10 adds TURN over TLS (§13.5).
 **Companion document:** `THREAT-MODEL.md` — goal and threat IDs referenced here (`G-*`, `T-*`) are defined there.
 
 Requirement keywords (MUST, SHOULD, MAY) follow RFC 2119.
@@ -717,6 +717,8 @@ A receiver drops, without passing to the decoder, any frame that is too short, c
 ### 13.5 Transport
 
 Clients MUST create the peer connection with `iceTransportPolicy: "relay"` and MUST discard any received candidate whose type is not `relay` (T-14). Credentials come from `GET /v1/turn`: coturn's `use-auth-secret` scheme, username `<expiry>:<random id>`, password `base64(HMAC-SHA1(secret, username))`, valid for 10 minutes. The random id keeps account names out of TURN logs.
+
+`/v1/turn` lists UDP first, then TCP on 3478, then TURN over TLS (`turns:`) on 5349, for networks that block UDP or allow only TLS. The browser tries them all and keeps the best that works, so TLS costs nothing where UDP is open. Browsers validate the TURN server's certificate for the hostname in the URL, so the TURN server uses the same publicly trusted certificate as the relay's TLS front (`deploy/coturn-run.sh`). TURN TLS accepts TLS 1.2 and 1.3 with ECDHE and AEAD ciphers only. It protects the TURN exchange (the opaque username and the relay addresses); the media inside is already DTLS-SRTP plus SFrame, so its confidentiality does not depend on this layer, or on which key exchange the TURN server's TLS library offers.
 
 If the relay has no TURN server (`/v1/turn` answers 404), or the browser cannot run an encoded transform, there is no call. Clients MUST NOT fall back to direct connections or unencrypted frames.
 

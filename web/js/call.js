@@ -329,13 +329,16 @@ export class Calls {
     });
     let localType = null;
     let remoteType = null;
+    let relayProtocol = null;
     const report = await c.pc.getStats();
     report.forEach((s) => {
       if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') {
-        localType = report.get(s.localCandidateId)?.candidateType;
+        const local = report.get(s.localCandidateId);
+        localType = local?.candidateType;
+        relayProtocol = local?.relayProtocol ?? null; // udp, tcp or tls to TURN
         remoteType = report.get(s.remoteCandidateId)?.candidateType;
       }
     });
-    return { frames, localType, remoteType, state: c.pc.connectionState };
+    return { frames, localType, remoteType, relayProtocol, state: c.pc.connectionState };
   }
 }

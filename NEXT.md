@@ -5,32 +5,35 @@
 
 ## Right now
 
-Offer TURN over TLS, so calls work behind firewalls that block UDP and port
-3478.
+Write `docs/REVIEW.md`, a guide for the external review that every list in
+this file ends with.
 
-Calls are TURN-only by design (T-14), so a caller whose network allows only
-HTTPS cannot call at all today. coturn can listen for TURN over TLS
-(`turns:`) on 5349, or on 443 if that port is free on its own address.
+Nobody but the author has read this protocol against its code. A reviewer's
+time is the scarce part, so the guide should let someone competent start
+checking claims within an hour rather than spend a day finding their way.
 
-Where: `deploy/turnserver.conf` (`tls-listening-port`, `cert`, `pkey`,
-`cipher-list`, `no-tlsv1`, `no-tlsv1_1`), `deploy/stack.yml` (mount the
-certificate Caddy already obtains for the domain, read-only, from the
-`caddy_data` volume), and the relay's
-`TURN_URLS` (add `turns:<domain>:5349?transport=tcp`). The browser needs no
-change: it uses whatever URLs `/v1/turn` returns.
+What it needs:
 
-Decide while writing it:
+- **Scope and stance.** What is claimed (THREAT-MODEL.md goals), what is
+  explicitly not (non-goals, residual risks R-1 to R-10), and that the
+  relay is assumed malicious.
+- **The constructions that are ours, not published,** first in line:
+  the sealing key and sealed block (PROTOCOL.md §15.4), call secrets inside
+  the ratchet as SFrame base keys (§13.2), header keys combined with sealed
+  sender for sender discovery (§5.8, §15.6). For each: the property claimed,
+  the argument, and where it could break.
+- **Claim → spec → code → test.** A table from each security claim to the
+  spec section, the function that implements it, and the test that pins it,
+  so a reviewer can check any row in isolation.
+- **Past defects** (THREAT-MODEL.md §12) as a list of the kinds of mistake
+  this project has already made: unbound keys (T-27), state mutated before
+  authentication (T-22), reasoning carried forward without rechecking (O-1).
+  A reviewer should look hardest where those patterns could recur.
+- **How to run everything**, in one place.
 
-- **Certificate sharing.** Mounting Caddy's certificate couples the two
-  services' renewals. Find out how coturn picks up a renewed certificate
-  (reload signal, restart, or periodic re-read) before relying on it.
-- **TLS versions and groups.** TLS 1.2 and up for TURN, since older TURN
-  clients exist, but browsers are the only clients here, so 1.3 only may be
-  fine. Check what coturn's OpenSSL build offers for X25519MLKEM768.
-
-Proven by: a call in the end-to-end run with the browser forced onto
-`turns:` only (TURN URL list without `turn:`), and `deploy/tlscheck` or
-`openssl s_client` against port 5349.
+Proven by: every row of the claims table names a test that exists and
+passes (a small script can check the names), and someone reading only
+REVIEW.md can run the full suite.
 
 ## Needs you (GitHub settings and a server, not code)
 
@@ -60,14 +63,14 @@ Proven by: a call in the end-to-end run with the browser forced onto
     ed25519-dalek 3; last advisory exception for dalek retired~~ `02fa72c`
 12. ~~Fix: identity binding in first messages (T-27)~~ `cca31bd`
 13. ~~Sealed sender with encrypted headers (O-1): the relay stores and
-    delivers no sender~~
+    delivers no sender~~ `5c6ce62`
+14. ~~TURN over TLS on 5349 with Caddy's certificate~~
 
 ## After that
 
-- **External review.** Before anyone relies on this, someone who did not
-  write it should read PROTOCOL.md §4, §5, §7.3, §13 and §15 against the
-  code. §15.4 (the sealing key) is this project's own construction, not a
-  published one, so it deserves the closest look.
+- **The external review itself**, with REVIEW.md as its brief.
+- **TURN on 443.** Gets through more firewalls than 5349, but Caddy holds 443
+  on the one address; it needs a second IP, or an ALPN-routing front.
 - **Key transparency (R-1)**, **code transparency for the web client (R-9)**,
   **cover traffic (R-5)**, **anonymous submission (R-10)** and the
   **post-quantum ratchet (O-6, R-6)** are research-sized. Do not start them
@@ -107,3 +110,9 @@ Proven by: a call in the end-to-end run with the browser forced onto
 - The relay key lives in the relay's database (`relay_keys`), created on
   first start. Clients pin it. Losing the database means a new key, and
   every client refusing it (`relay_key_changed`) until reset.
+- coturn 4.6.1 (Ubuntu's package) cannot do TLS 1.3, and `no-tlsv1_2` there
+  leaves no protocol at all, silently. 4.6.3 can. To test locally, build
+  4.6.3 from its tag (cmake, libevent-dev, libssl-dev).
+- Browsers validate TURN TLS certificates themselves; Playwright's
+  `ignore_https_errors` does not cover them. Locally, Chromium must trust
+  Caddy's CA in `~/.pki/nssdb`.

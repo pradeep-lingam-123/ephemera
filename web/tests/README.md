@@ -56,6 +56,14 @@ EPHEMERA_DOMAIN=localhost RELAY_UPSTREAM=127.0.0.1:8090 \
 E2E_INSECURE_TLS=1 python3 web/tests/e2e.py https://localhost
 ```
 
+To prove calls through TURN over TLS, start coturn with `deploy/coturn-run.sh`
+(it needs `TURN_DOMAIN=localhost` and `CERT_ROOT` pointing at Caddy's
+`certificates` directory), run the relay with only
+`TURN_URLS='turns:localhost:5349?transport=tcp'`, make sure Chromium trusts
+Caddy's local CA (Caddy adds it to `~/.pki/nssdb` when it can), and set
+`E2E_TURN_PROTOCOL=tls`. The test then fails unless both sides reached TURN
+over TLS.
+
 Against `https://` the test also asks Chromium which key exchange it
 negotiated and fails unless it is X25519MLKEM768 (override with
 `E2E_TLS_GROUP`). `E2E_INSECURE_TLS=1` accepts Caddy's local CA for

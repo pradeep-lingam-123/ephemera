@@ -78,6 +78,32 @@ jobs:
           docker run --rm -e EPHEMERA_DOMAIN=localhost -e RELAY_UPSTREAM=relay:8080 \
             -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.3 \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: coturn image serves TURN over TLS 1.3 as nobody, via coturn-run.sh
+        run: |
+          d=/tmp/fakecaddy/acme-ci/turn.test
+          mkdir -p "$d"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+            -subj /CN=turn.test -addext subjectAltName=DNS:turn.test \
+            -keyout "$d/turn.test.key" -out "$d/turn.test.crt"
+          chmod 600 "$d/turn.test.key"
+          docker run -d --name coturn --network host --user 0:0 \
+            -e TURN_DOMAIN=turn.test -e CERT_ROOT=/caddy \
+            -v "$PWD/deploy/turnserver.conf:/etc/coturn/turnserver.conf:ro" \
+            -v "$PWD/deploy/coturn-run.sh:/usr/local/bin/coturn-run.sh:ro" \
+            -v /tmp/fakecaddy:/caddy:ro \
+            --entrypoint /bin/sh coturn/coturn:4.6.3 /usr/local/bin/coturn-run.sh \
+            -c /etc/coturn/turnserver.conf --static-auth-secret=ci-only --realm=turn.test \
+            --listening-ip=127.0.0.1 --relay-ip=127.0.0.1
+          for i in $(seq 1 30); do
+            echo | openssl s_client -connect 127.0.0.1:5349 -servername turn.test -brief 2>&1 \
+              | grep -q "Protocol version: TLSv1.3" && break
+            sleep 1
+          done
+          docker logs coturn 2>&1 | tail -20
+          echo | openssl s_client -connect 127.0.0.1:5349 -servername turn.test -brief 2>&1 \
+            | grep "Protocol version: TLSv1.3"
+          docker top coturn -eo user,comm | tee /dev/stderr | grep turnserver | grep -q nobody
+          docker stop -t 10 coturn
       - name: Relay image builds
         run: docker build -f deploy/relay.Dockerfile -t ephemera-relay:ci .
 
