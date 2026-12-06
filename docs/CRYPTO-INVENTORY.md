@@ -45,6 +45,7 @@ Primitives added since the audit:
 | XChaCha20-Poly1305, header keys from `KDF_RK` (96-byte output) and from `SK` | `chacha20poly1305`, `hkdf` | Encrypted ratchet headers (PROTOCOL.md §5.8) | Holds; header keys descend from the PQXDH secret |
 | XChaCha20-Poly1305 under `k_seal = HKDF(DH2 ‖ DH3 [‖ DH4] ‖ SS)` | `chacha20poly1305`, `hkdf` | Sealed sender block of first messages (§15.4) | **Holds** for recorded traffic: `SS` comes from ML-KEM, so a recording cannot reveal who sent a first message |
 | Ed25519 relay certificate key | `ed25519-dalek`; seed in the relay database | Sender certificates (§15.2, §15.3) | Signature only, no confidentiality to harvest. A forged certificate cannot pair someone's identity with another agreement key, because the sender's own binding signature is also required (T-28) |
+| TLS 1.2 and 1.3, ECDHE with AEAD only, for TURN (`turns:` on 5349) | coturn 4.6.3's OpenSSL; certificate shared with Caddy | TURN exchange for callers behind UDP-blocking networks (§13.5) | X25519 or P-256 key exchange, so **HNDL** for what it carries: an opaque, expired TURN username and relay addresses. The media inside stays protected by SFrame keys from the ratchet |
 | TLS 1.3, X25519MLKEM768 preferred | Caddy 2.11.3 (Go `crypto/tls`) | Browser to relay (§14.3). Replaces the "not started" row in §2 | **Holds** for clients that offer the hybrid group, verified with a hybrid-only handshake and from Chromium. Clients offering only X25519 remain HNDL for metadata |
 
 ---

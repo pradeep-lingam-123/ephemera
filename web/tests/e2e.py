@@ -24,6 +24,9 @@ from playwright.sync_api import expect, sync_playwright
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8090"
 HTTPS = BASE.startswith("https://")
+# Set to "tls" when the relay offers only turns: URLs, to prove calls work
+# through TURN over TLS (PROTOCOL.md 13.5).
+TURN_PROTOCOL = os.environ.get("E2E_TURN_PROTOCOL")
 TLS_GROUP = os.environ.get("E2E_TLS_GROUP", "X25519MLKEM768")
 INSECURE = os.environ.get("E2E_INSECURE_TLS") == "1"
 SHOTS = os.environ.get("E2E_SHOTS", os.path.join(tempfile.gettempdir(), "ephemera-e2e"))
@@ -264,9 +267,11 @@ def main():
         for who, s in stats.items():
             assert s["localType"] == "relay", f"{who} used {s['localType']}, not TURN"
             assert s["frames"]["encrypted"]["video"] > 30, who
+            if TURN_PROTOCOL:
+                assert s["relayProtocol"] == TURN_PROTOCOL, f"{who} reached TURN over {s['relayProtocol']}"
         bob.wait_for_function("() => document.getElementById('remote-video').videoWidth > 0")
         shot(bob, "05-call")
-        print(f"8. call connected via TURN relay only; SFrame frames: "
+        print(f"8. call connected via TURN relay only (to TURN over {stats['alice']['relayProtocol']}); SFrame frames: "
               f"alice {stats['alice']['frames']}, bob {stats['bob']['frames']}")
         alice.click("#btn-hangup")
         expect(bob.locator("#call-overlay")).to_be_hidden(timeout=10_000)

@@ -148,7 +148,8 @@ command is in `web/tests/README.md`.
 ## Deploying
 
 `deploy/stack.yml` runs Caddy (TLS 1.3, X25519MLKEM768 preferred), the relay
-with the web client, Postgres and coturn on one host. `deploy/README.md`
+with the web client, Postgres and coturn on one host. Calls reach TURN over
+UDP, TCP or TLS, so they work on networks that allow only TLS. `deploy/README.md`
 covers DNS, the firewall, and how to check the hybrid key exchange from
 outside with `deploy/tlscheck`.
 

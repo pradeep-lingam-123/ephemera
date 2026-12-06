@@ -7,7 +7,7 @@ README before pointing real people at it.
 ```
 browser ──TLS 1.3, X25519MLKEM768──▶ Caddy :443 ──HTTP──▶ relay :8080 ──▶ Postgres
    │                                                       (internal network only)
-   └──UDP/TCP 3478, relay ports 49160–49200──▶ coturn (host network)
+   └──UDP/TCP 3478 or TLS 5349, relay ports 49160–49200──▶ coturn (host network)
 ```
 
 ## Before you start
@@ -15,7 +15,7 @@ browser ──TLS 1.3, X25519MLKEM768──▶ Caddy :443 ──HTTP──▶ re
 - **A domain** with an A record pointing at the host. Caddy gets the
   certificate from Let's Encrypt on first start, which needs ports 80 and
   443 reachable from the internet.
-- **Firewall**, inbound: 80/tcp, 443/tcp, 3478/udp, 3478/tcp, and
+- **Firewall**, inbound: 80/tcp, 443/tcp, 3478/udp, 3478/tcp, 5349/tcp, and
   49160–49200/udp. Nothing else. Postgres and the relay are never published.
 - **Docker** with the Compose plugin.
 
@@ -69,6 +69,17 @@ That includes the cloud metadata address 169.254.169.254, so a credential
 holder cannot use TURN to reach the host's own network. No NAT-discovery
 responses, no version banner, no TCP relays, small per-call quotas.
 
+**TURN over TLS** (`coturn-run.sh`): coturn also listens for `turns:` on
+5349, for callers whose network blocks UDP or allows only TLS. Browsers check
+the TURN server's certificate, so it uses the one Caddy obtains for the
+domain. The script waits for that certificate, copies it where coturn can
+read it (Caddy's key is root-only), starts coturn as `nobody`, and once a day
+copies it again and sends `SIGUSR2`, on which coturn re-reads it, so renewals
+arrive without a restart. TLS 1.2 is the floor, not 1.3: coturn 4.6.1 and
+older cannot negotiate 1.3, and requiring it there leaves no protocol at all.
+The pinned 4.6.3 negotiates 1.3. Port 443 would get through more firewalls
+than 5349, but Caddy holds 443 on this address; it needs a second IP.
+
 **Relay** (`relay.Dockerfile`): runs as an unprivileged user, serves only
 the files the browser needs, and stores blobs in a named volume.
 
@@ -82,6 +93,20 @@ coturn 4.6.1:
 - TLS 1.2 and connections without SNI are refused;
 - coturn refused 10.x, 172.16/12, 192.168/16, 100.64/10, 169.254.169.254
   and 127.x with 403 Forbidden IP.
+
+TURN over TLS was tested with coturn 4.6.3 built from its release tag and the
+same `coturn-run.sh`, using Caddy's certificate:
+
+- a video call with the relay offering only `turns:` connected, both sides
+  relaying over TLS, every frame through SFrame; with the CA removed from the
+  browser's trust store the same call never connected, so browsers do check
+  the TURN certificate;
+- with all three URLs offered, the browser still chose UDP;
+- TLS 1.3 negotiated, CBC ciphers refused, coturn running as `nobody`, a
+  replaced certificate served after the next `SIGUSR2`, and a stop signal to
+  the script ending coturn in about two seconds.
+
+CI repeats the start-up inside the real `coturn/coturn:4.6.3` image.
 
 The local test needs two coturn flags that must never be used in
 production: `--allowed-peer-ip=127.0.0.1 --allow-loopback-peers`. The
