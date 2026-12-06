@@ -102,7 +102,7 @@ jobs:
           docker logs coturn 2>&1 | tail -20
           echo | openssl s_client -connect 127.0.0.1:5349 -servername turn.test -brief 2>&1 \
             | grep "Protocol version: TLSv1.3"
-          docker top coturn -eo user,comm | tee /dev/stderr | grep turnserver | grep -q nobody
+          docker top coturn -eo pid,user,comm | tee /dev/stderr | grep turnserver | grep -q nobody
           docker stop -t 10 coturn
       - name: Relay image builds
         run: docker build -f deploy/relay.Dockerfile -t ephemera-relay:ci .
