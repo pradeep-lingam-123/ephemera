@@ -26,17 +26,18 @@ use axum::http::{header, HeaderValue};
 use axum::routing::{get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
 /// Content-Security-Policy for the web client. An XSS in an end-to-end
 /// encrypted web app hands the attacker every key, so the policy allows only
 /// same-origin scripts, WebAssembly compilation, same-origin connections and
-/// `blob:` media for decrypted attachments. No inline script, no eval, no
-/// third-party anything, and the app cannot be framed.
+/// `blob:` media for decrypted attachments, and the client's own fonts. No
+/// inline script, no eval, no third-party anything, and the app cannot be
+/// framed.
 pub const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
-    worker-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; \
+    worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; \
     connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; \
     frame-ancestors 'none'";
 
@@ -109,7 +110,9 @@ pub fn app(state: AppState) -> Router {
         .layer(RequestBodyLimitLayer::new(max_body))
         .merge(blobs);
     if let Some(dir) = &state.config.web_dir {
-        router = router.fallback_service(ServeDir::new(dir));
+        // Unknown paths get the client's own 404 page, still with status 404.
+        let not_found = ServeFile::new(std::path::Path::new(dir).join("404.html"));
+        router = router.fallback_service(ServeDir::new(dir).not_found_service(not_found));
     }
     router
         .layer(SetResponseHeaderLayer::overriding(

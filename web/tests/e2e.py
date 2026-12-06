@@ -225,7 +225,7 @@ def main():
         shot(bob, "03-view-once")
         bob.click("#btn-viewer-close")
         expect(bob.locator("#messages")).not_to_contain_text("View once")
-        expect(alice.locator("#messages")).to_contain_text("view-once message was opened and deleted", timeout=10_000)
+        expect(alice.locator("#messages")).to_contain_text("view once message was opened and deleted", timeout=10_000)
         stored = bob.evaluate("() => JSON.stringify(window.ephemera.history)")
         assert "view-once secret" not in stored
         print("5. view-once: hidden until opened, gone after closing, sender's copy deleted too")

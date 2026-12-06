@@ -119,7 +119,7 @@ Requires a current stable Rust toolchain and Postgres 16 for the relay tests
     DATABASE_URL=postgres://ephemera:devonly@127.0.0.1:5432/ephemera cargo test --workspace
     node --test web/tests/sframe.test.mjs web/tests/media.test.mjs
 
-111 Rust tests pass: RFC 5869, RFC 7748, RFC 8032 and RFC 9605 vectors,
+112 Rust tests pass: RFC 5869, RFC 7748, RFC 8032 and RFC 9605 vectors,
 an ML-KEM-768 cross-check against a second implementation, wire-format round
 trips and rejections, tests for all twenty-four conformance items in
 `PROTOCOL.md` §11, and relay integration tests against a real database
@@ -139,6 +139,11 @@ encrypted storage, and a video call that must connect through TURN only with
 every frame passing through SFrame. See `web/tests/README.md`.
 
 ## Running the web client locally
+
+Visitors without an account get a landing page (what ephemera does, how it
+works, what it doesn't protect, and a sign up form). Anyone with an account goes
+straight to their chats. The design system is in `web/style.css` and the page
+sources in `web/design/`.
 
     web/build.sh                      # or web\build.ps1 on Windows
     WEB_DIR=web cargo run -p ephemera-server

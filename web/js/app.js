@@ -142,7 +142,7 @@ async function startSession(peer) {
   await saveAccount();
   if (info.reduced_forward_secrecy) {
     // T-2: never silent.
-    addSystem(peer, `${peer} had no one-time prekeys left, so this session started with reduced forward secrecy for its first messages. It recovers as soon as they reply.`);
+    addSystem(peer, `${peer} had run out of single use keys, so this chat started with weaker forward secrecy for its first messages. It recovers as soon as they reply.`);
   }
 }
 
@@ -274,7 +274,7 @@ async function receive(frame) {
       if (kind === R.VIEWED && msg.flags & F.ONE_VIEW) {
         // The recipient viewed it: delete our copy too (7.2).
         removeMessage(from, msg);
-        addSystem(from, 'Your view-once message was opened and deleted.');
+        addSystem(from, 'Your view once message was opened and deleted.');
       } else {
         msg.status = kind === R.DELIVERED ? 'delivered' : kind === R.VIEWED ? 'viewed' : msg.status;
         afterChange(from, msg);
@@ -296,7 +296,7 @@ function reportError(peer, e) {
     not_found: 'No such user, or they have not published keys yet.',
     http_404: 'No such user, or they have not published keys yet.',
     offline: 'Not connected to the relay. Try again in a moment.',
-    rate_limited: 'Slow down: the relay is rate-limiting you.',
+    rate_limited: 'Too many requests for now. Wait a minute, then try again.',
     too_large: 'Too long for one message (over 32 KB). Send it as a file instead.',
   }[code] || `Could not send (${code}).`;
   addSystem(peer, text);
@@ -483,16 +483,23 @@ function renderChats() {
   ul.replaceChildren();
   for (const peer of [...peers].sort()) {
     const li = document.createElement('li');
-    li.textContent = peer;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = peer;
     li.dataset.peer = peer;
-    if (peer === app.current) li.className = 'active';
+    if (peer === app.current) {
+      li.className = 'active';
+      b.setAttribute('aria-current', 'true');
+    }
     if (app.unread[peer]) {
       const n = document.createElement('span');
       n.className = 'unread';
       n.textContent = app.unread[peer];
-      li.append(n);
+      n.setAttribute('aria-label', `${app.unread[peer]} unread`);
+      b.append(n);
     }
-    li.onclick = () => openChat(peer);
+    b.onclick = () => openChat(peer);
+    li.append(b);
     ul.append(li);
   }
 }
@@ -510,11 +517,11 @@ function renderConversation() {
     banner.hidden = false;
     banner.textContent = `${peer}'s identity key has changed. This happens if they reinstalled, or if someone is intercepting. Messages are blocked. Compare safety numbers through another channel, then: `;
     const b = document.createElement('button');
-    b.textContent = 'I have re-verified';
+    b.textContent = 'I have checked again';
     b.onclick = async () => {
       app.client.acceptIdentityChange(peer);
       await saveAccount();
-      addSystem(peer, 'Identity re-accepted. The next message starts a new session.');
+      addSystem(peer, 'New identity accepted. The next message starts a new session.');
     };
     banner.append(b);
   } else {
@@ -532,6 +539,7 @@ function renderConversation() {
 function openChat(peer) {
   app.current = peer;
   app.unread[peer] = 0;
+  $('shell').classList.remove('list');
   $('empty').hidden = true;
   $('chat').hidden = false;
   renderChats();
@@ -611,30 +619,53 @@ function wire() {
   };
   $('btn-safety-close').onclick = () => $('safety-dialog').close();
   $('btn-call').onclick = () => app.calls.start(app.current);
+  // Narrow screens show the list or a chat, not both.
+  $('btn-back').onclick = () => {
+    app.current = null;
+    $('chat').hidden = true;
+    $('empty').hidden = false;
+    $('shell').classList.add('list');
+    renderChats();
+  };
 }
 
 async function signup(e) {
   e.preventDefault();
-  const name = $('username').value.trim();
+  const input = $('username');
+  const name = input.value.trim();
   $('signup-error').textContent = '';
+  input.removeAttribute('aria-invalid');
+  if (!/^[a-z0-9_.-]{3,32}$/.test(name)) {
+    $('signup-error').textContent = name.length < 3
+      ? 'Usernames need at least 3 characters.'
+      : 'Use only lowercase letters, digits, dots, underscores or dashes, up to 32 of them.';
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
+    return;
+  }
   $('btn-signup').disabled = true;
+  $('btn-signup').textContent = 'Creating your account…';
   try {
     const client = new Client(name);
     const res = await fetch('/v1/accounts', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: client.registration(),
     });
-    if (res.status === 409) throw new Error('That username is taken.');
-    if (!res.ok) throw new Error('That username is not allowed.');
+    if (res.status === 409) throw new Error('That username is taken. Try another.');
+    if (res.status === 429) throw new Error('Too many accounts were made from this network in the last hour. Try again later.');
+    if (!res.ok) throw new Error('That username is not allowed. Try another.');
     app.client = client;
     await saveAccount();
     await start();
   } catch (err) {
     $('signup-error').textContent = err.message;
+    input.setAttribute('aria-invalid', 'true');
     $('btn-signup').disabled = false;
+    $('btn-signup').textContent = 'Create your account';
   }
 }
 
 async function start() {
+  document.documentElement.classList.remove('nav-open');
   $('onboarding').hidden = true;
   $('loading').hidden = true;
   $('shell').hidden = false;
@@ -675,5 +706,5 @@ async function boot() {
 
 boot().catch((e) => {
   console.error(e);
-  $('loading').textContent = `Could not start: ${e.message}`;
+  $('loading').textContent = `Could not start: ${e.message}. Reload the page to try again.`;
 });

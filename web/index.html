@@ -4,116 +4,386 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>ephemera</title>
+  <title>ephemera: private messages and calls without your phone number</title>
+  <meta name="description" content="Encrypted messages, voice notes and calls between two people. No phone number or email, and a server that keeps no record of who sent what.">
+  <meta name="theme-color" content="#000000">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ephemera: private messages and calls without your phone number">
+  <meta property="og:description" content="Encrypted on your device. Opened only on theirs. The server in between just carries the envelope.">
+  <meta property="og:image" content="/img/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/Geist-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/Geist-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/landing.js"></script>
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
-  <main id="app">
-    <section id="loading" class="centre">
-      <p>Loading…</p>
-    </section>
+  <div id="loading" class="loading" aria-busy="true" aria-label="Loading">
+    <div class="skel nav-pill"></div>
+    <div class="skel h1"></div>
+    <div class="skel h1b"></div>
+    <div class="skel line"></div>
+    <div class="skel form"></div>
+  </div>
 
-    <section id="onboarding" class="centre" hidden>
-      <div class="card">
-        <h1>ephemera</h1>
-        <p class="lede">End-to-end encrypted 1:1 messages and calls. Your keys are generated here and never leave this device.</p>
-        <form id="signup">
-          <label for="username">Choose a username</label>
-          <input id="username" name="username" autocomplete="off" spellcheck="false"
-                 minlength="3" maxlength="32" pattern="[a-z0-9_.\-]{3,32}" required>
-          <p class="hint">3 to 32 characters: lowercase letters, digits, and _ . -</p>
-          <button type="submit" id="btn-signup">Create account</button>
+  <!-- ============================================================ LANDING -->
+  <div id="onboarding" hidden>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+
+    <header class="nav" aria-label="Site">
+      <a class="wordmark" href="/" aria-current="page"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M128,112a28,28,0,0,0-8,54.83V184a8,8,0,0,0,16,0V166.83A28,28,0,0,0,128,112Zm0,40a12,12,0,1,1,12-12A12,12,0,0,1,128,152Zm80-72H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Z"/></svg>ephemera</a>
+      <ul class="nav-links">
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#faq">Questions</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+      </ul>
+      <button class="nav-toggle ghost" type="button" aria-expanded="false" aria-controls="nav-panel" aria-label="Open menu"><span></span><span></span></button>
+    </header>
+    <nav class="nav-panel" id="nav-panel" aria-label="Menu">
+      <ul>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#benefits">What you get</a></li>
+        <li><a href="#faq">Questions</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+      </ul>
+    </nav>
+
+    <main id="main-content" tabindex="-1">
+      <!-- Hero -->
+      <section class="hero container" aria-labelledby="hero-title">
+        <h1 id="hero-title" class="heading-1">Private messages<br>and calls.<br>No phone number.</h1>
+        <p class="lede body-7">ephemera encrypts every message, voice note and call on your device before it leaves. The server that carries them can't read them, and keeps no record of who sent them.</p>
+
+        <form id="signup" class="signup" novalidate>
+          <label for="username" class="sr-only">Choose a username</label>
+          <div class="signup-row">
+            <input id="username" name="username" autocomplete="off" spellcheck="false" autocapitalize="off"
+                   placeholder="Choose a username" minlength="3" maxlength="32" pattern="[a-z0-9_.\-]{3,32}" required
+                   aria-describedby="signup-hint signup-error">
+            <button type="submit" id="btn-signup" class="button-md">Create your account</button>
+          </div>
+          <p class="hint" id="signup-hint">3 to 32 lowercase letters, digits, dots, underscores or dashes. No password and no recovery: the account lives in this browser.</p>
           <p class="error" id="signup-error" role="alert"></p>
         </form>
-        <p class="hint">There is no password and no recovery. If you clear this browser's data, the account is gone.</p>
-      </div>
-    </section>
 
-    <section id="shell" hidden>
-      <aside id="sidebar">
-        <header>
-          <span id="me"></span>
-          <span id="status" class="status offline" title="Relay connection">offline</span>
-        </header>
-        <form id="new-chat">
-          <input id="new-chat-name" placeholder="Start a chat: username" autocomplete="off" spellcheck="false">
-          <button type="submit">Open</button>
-        </form>
-        <p class="error" id="new-chat-error" role="alert"></p>
-        <ul id="chats"></ul>
-      </aside>
+        <p class="proof-line caption-1"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.26,47,25.53a8,8,0,0,0,4.2,0c1-.27,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0ZM82.34,141.66a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35a8,8,0,0,1,11.32,11.32l-56,56a8,8,0,0,1-11.32,0Z"/></svg>Built on the design behind Signal: PQXDH and the Double Ratchet</p>
 
-      <section id="conversation">
-        <div id="empty" class="centre"><p>Select a chat, or start one by username.</p></div>
-        <div id="chat" hidden>
-          <header id="conv-header">
-            <div>
-              <h2 id="peer-name"></h2>
-              <span id="peer-badge" class="badge"></span>
+        <div class="hero-visual" aria-label="An example conversation, and what the server sees of it">
+          <div class="panel">
+            <div class="panel-head">
+              <div class="who"><span class="avatar" aria-hidden="true">T</span><span class="title-3">tom</span></div>
+              <span class="pill ok"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.26,47,25.53a8,8,0,0,0,4.2,0c1-.27,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0ZM82.34,141.66a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35a8,8,0,0,1,11.32,11.32l-56,56a8,8,0,0,1-11.32,0Z"/></svg>verified</span>
             </div>
-            <div class="actions">
-              <button id="btn-safety" type="button">Safety number</button>
-              <button id="btn-call" type="button">Call</button>
+            <ul class="bubbles">
+              <li class="bubble in">Are we still on for Saturday?</li>
+              <li class="bubble out">Yes. I'll bring the tent and the maps.</li>
+              <li class="bubble in once"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M53.92,34.62A8,8,0,1,0,42.08,45.38L61.32,66.55C25,88.84,9.38,123.2,8.69,124.76a8,8,0,0,0,0,6.5c.35.79,8.82,19.57,27.65,38.4C61.43,194.74,93.12,208,128,208a127.11,127.11,0,0,0,52.07-10.83l22,24.21a8,8,0,1,0,11.84-10.76Zm47.33,75.84,41.67,45.85a32,32,0,0,1-41.67-45.85ZM128,192c-30.78,0-57.67-11.19-79.93-33.25A133.16,133.16,0,0,1,25,128c4.69-8.79,19.66-33.39,47.35-49.38l18,19.75a48,48,0,0,0,63.66,70l14.73,16.2A112,112,0,0,1,128,192Zm6-95.43a8,8,0,0,1,3-15.72,48.16,48.16,0,0,1,38.77,42.64,8,8,0,0,1-7.22,8.71,6.39,6.39,0,0,1-.75,0,8,8,0,0,1-8-7.26A32.09,32.09,0,0,0,134,96.57Zm113.28,34.69c-.42.94-10.55,23.37-33.36,43.8a8,8,0,1,1-10.67-11.92A132.77,132.77,0,0,0,231.05,128a133.15,133.15,0,0,0-23.12-30.77C185.67,75.19,158.78,64,128,64a118.37,118.37,0,0,0-19.36,1.57A8,8,0,1,1,106,49.79,134,134,0,0,1,128,48c34.88,0,66.57,13.26,91.66,38.35,18.83,18.83,27.3,37.62,27.65,38.41A8,8,0,0,1,247.31,131.26Z"/></svg>View once: photo</li>
+              <li class="bubble out">Got it. Gone from both phones now.</li>
+              <li class="bubble-meta">delivered 14:02</li>
+            </ul>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div class="who"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M208,136H48a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,64H48V152H208v48Zm0-160H48A16,16,0,0,0,32,56v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V56A16,16,0,0,0,208,40Zm0,64H48V56H208v48ZM192,80a12,12,0,1,1-12-12A12,12,0,0,1,192,80Zm0,96a12,12,0,1,1-12-12A12,12,0,0,1,192,176Z"/></svg><span class="title-3">What the server sees</span></div>
             </div>
-          </header>
-          <div id="banner" role="alert" hidden></div>
-          <ol id="messages"></ol>
-          <form id="composer">
-            <div class="options">
-              <label><input type="checkbox" id="opt-oneview"> View once</label>
-              <label>Disappear after
-                <select id="opt-ttl">
-                  <option value="0">off</option>
-                  <option value="30000">30 seconds</option>
-                  <option value="300000">5 minutes</option>
-                  <option value="3600000">1 hour</option>
-                </select>
-              </label>
-            </div>
-            <div class="row">
-              <button type="button" id="btn-attach" title="Attach a file">Attach</button>
-              <input type="file" id="file" hidden>
-              <button type="button" id="btn-audio" title="Record a voice note">Voice</button>
-              <button type="button" id="btn-video" title="Record a video note">Video</button>
-              <input id="text" autocomplete="off" placeholder="Message">
-              <button type="submit" id="btn-send">Send</button>
-            </div>
-          </form>
+            <dl class="server-rows">
+              <div><dt>To</dt><dd>tom</dd></div>
+              <div><dt>From</dt><dd>Not stored</dd></div>
+              <div><dt>Size</dt><dd>364 bytes, the same as any short message</dd></div>
+              <div><dt>Sent</dt><dd>14:02</dd></div>
+            </dl>
+            <p class="cipher" aria-label="Encrypted bytes">9f3c 71aa 0e5d c2b8 4417 be09 d3f1 6a2e 8c75 01dd 5b9a e7c4 2f60 a913 7e48 c0b5 …</p>
+          </div>
         </div>
       </section>
-    </section>
 
-    <dialog id="safety-dialog">
-      <h3>Safety number</h3>
-      <p>Compare this with <strong id="safety-peer"></strong> in person or over a channel you already trust. If every digit matches, nobody, including the relay, is in the middle.</p>
-      <pre id="safety-number"></pre>
-      <div class="actions">
-        <button id="btn-verify" type="button">They match: mark verified</button>
-        <button id="btn-safety-close" type="button">Close</button>
+      <!-- Problem to solution -->
+      <section class="section container" id="why" aria-labelledby="why-title">
+        <div class="section-head reveal">
+          <p class="eyebrow">The problem</p>
+          <h2 id="why-title" class="heading-2">Encryption hides what you say. Not always who you say it to.</h2>
+        </div>
+        <div class="split">
+          <div class="card reveal">
+            <h3 class="title-1">A messenger can encrypt every word</h3>
+            <p class="body-3">and still need your phone number, and still keep a record of who talks to whom and when. That record says a lot about you, even with every message unreadable.</p>
+          </div>
+          <div class="card contrast reveal">
+            <h3 class="title-1">ephemera asks for a username, nothing else</h3>
+            <p class="body-3">Its server stores no sender for any message, and every message is padded to a fixed size, so its length gives little away. Your keys are made in your browser and stay there.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Benefits -->
+      <section class="section container" id="benefits" aria-labelledby="benefits-title">
+        <div class="section-head reveal">
+          <p class="eyebrow">What you get</p>
+          <h2 id="benefits-title" class="heading-2">Privacy that covers the details, not just the words</h2>
+        </div>
+        <div class="benefits">
+          <div class="card reveal">
+            <span class="icon-tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM74.08,197.5a64,64,0,0,1,107.84,0,87.83,87.83,0,0,1-107.84,0ZM96,120a32,32,0,1,1,32,32A32,32,0,0,1,96,120Zm97.76,66.41a79.66,79.66,0,0,0-36.06-28.75,48,48,0,1,0-59.4,0,79.66,79.66,0,0,0-36.06,28.75,88,88,0,1,1,131.52,0Z"/></svg></span>
+            <h3 class="title-1">Sign up with a username</h3>
+            <p class="body-6">No phone number, email or password. Your keys are made in this browser and never leave it.</p>
+          </div>
+          <div class="card reveal">
+            <span class="icon-tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M53.92,34.62A8,8,0,1,0,42.08,45.38L61.32,66.55C25,88.84,9.38,123.2,8.69,124.76a8,8,0,0,0,0,6.5c.35.79,8.82,19.57,27.65,38.4C61.43,194.74,93.12,208,128,208a127.11,127.11,0,0,0,52.07-10.83l22,24.21a8,8,0,1,0,11.84-10.76Zm47.33,75.84,41.67,45.85a32,32,0,0,1-41.67-45.85ZM128,192c-30.78,0-57.67-11.19-79.93-33.25A133.16,133.16,0,0,1,25,128c4.69-8.79,19.66-33.39,47.35-49.38l18,19.75a48,48,0,0,0,63.66,70l14.73,16.2A112,112,0,0,1,128,192Zm6-95.43a8,8,0,0,1,3-15.72,48.16,48.16,0,0,1,38.77,42.64,8,8,0,0,1-7.22,8.71,6.39,6.39,0,0,1-.75,0,8,8,0,0,1-8-7.26A32.09,32.09,0,0,0,134,96.57Zm113.28,34.69c-.42.94-10.55,23.37-33.36,43.8a8,8,0,1,1-10.67-11.92A132.77,132.77,0,0,0,231.05,128a133.15,133.15,0,0,0-23.12-30.77C185.67,75.19,158.78,64,128,64a118.37,118.37,0,0,0-19.36,1.57A8,8,0,1,1,106,49.79,134,134,0,0,1,128,48c34.88,0,66.57,13.26,91.66,38.35,18.83,18.83,27.3,37.62,27.65,38.41A8,8,0,0,1,247.31,131.26Z"/></svg></span>
+            <h3 class="title-1">A server that can't read or remember you</h3>
+            <p class="body-6">Your name travels sealed inside each message, so the server stores no sender, and padding hides how long you wrote.</p>
+          </div>
+          <div class="card reveal">
+            <span class="icon-tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M222.37,158.46l-47.11-21.11-.13-.06a16,16,0,0,0-15.17,1.4,8.12,8.12,0,0,0-.75.56L134.87,160c-15.42-7.49-31.34-23.29-38.83-38.51l20.78-24.71c.2-.25.39-.5.57-.77a16,16,0,0,0,1.32-15.06l0-.12L97.54,33.64a16,16,0,0,0-16.62-9.52A56.26,56.26,0,0,0,32,80c0,79.4,64.6,144,144,144a56.26,56.26,0,0,0,55.88-48.92A16,16,0,0,0,222.37,158.46ZM176,208A128.14,128.14,0,0,1,48,80,40.2,40.2,0,0,1,82.87,40a.61.61,0,0,0,0,.12l21,47L83.2,111.86a6.13,6.13,0,0,0-.57.77,16,16,0,0,0-1,15.7c9.06,18.53,27.73,37.06,46.46,46.11a16,16,0,0,0,15.75-1.14,8.44,8.44,0,0,0,.74-.56L168.89,152l47,21.05h0s.08,0,.11,0A40.21,40.21,0,0,1,176,208Z"/></svg></span>
+            <h3 class="title-1">Calls that keep your location private</h3>
+            <p class="body-6">Calls go through a relay, so the other person never sees your IP address. Audio and video are encrypted again with keys from your chat.</p>
+          </div>
+          <div class="card reveal">
+            <span class="icon-tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M128,40a96,96,0,1,0,96,96A96.11,96.11,0,0,0,128,40Zm0,176a80,80,0,1,1,80-80A80.09,80.09,0,0,1,128,216ZM173.66,90.34a8,8,0,0,1,0,11.32l-40,40a8,8,0,0,1-11.32-11.32l40-40A8,8,0,0,1,173.66,90.34ZM96,16a8,8,0,0,1,8-8h48a8,8,0,0,1,0,16H104A8,8,0,0,1,96,16Z"/></svg></span>
+            <h3 class="title-1">Messages that don't hang around</h3>
+            <p class="body-6">Send photos that can be viewed once, or have messages disappear 30 seconds to an hour after they're read. They go from both devices.</p>
+          </div>
+          <div class="card reveal">
+            <span class="icon-tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M128,112a28,28,0,0,0-8,54.83V184a8,8,0,0,0,16,0V166.83A28,28,0,0,0,128,112Zm0,40a12,12,0,1,1,12-12A12,12,0,0,1,128,152Zm80-72H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Z"/></svg></span>
+            <h3 class="title-1">Safe from tomorrow's computers</h3>
+            <p class="body-6">New chats start with a key exchange designed so messages recorded today can't be opened by a future quantum computer. It pairs NIST's FIPS 203 method with X25519.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tagline reveal -->
+      <section class="tagline container" aria-label="In short">
+        <p id="tagline">Sealed on your device.<br>Opened only on theirs.<br>The server in between<br>just carries the envelope.</p>
+      </section>
+
+      <!-- How it works -->
+      <section class="section container" id="how" aria-labelledby="how-title">
+        <div class="section-head reveal">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how-title" class="heading-2">Three things happen every time you press send</h2>
+        </div>
+        <div class="how reveal">
+          <ol class="how-steps" role="tablist" aria-label="Steps">
+            <li><button type="button" role="tab" id="how-tab-1" aria-controls="how-stage" aria-selected="true" data-step="1">
+              <span class="num">1</span>
+              <span><span class="step-title">Your device makes the keys</span>
+              <span class="step-body">When you sign up, your browser creates your keys and stores them encrypted on this device. The server only gets the public halves.</span></span>
+            </button></li>
+            <li><button type="button" role="tab" id="how-tab-2" aria-controls="how-stage" aria-selected="false" tabindex="-1" data-step="2">
+              <span class="num">2</span>
+              <span><span class="step-title">Each message is sealed before it leaves</span>
+              <span class="step-body">Your device encrypts the message with your name inside, pads it to a fixed size, and hands the server an envelope addressed only to the recipient.</span></span>
+            </button></li>
+            <li><button type="button" role="tab" id="how-tab-3" aria-controls="how-stage" aria-selected="false" tabindex="-1" data-step="3">
+              <span class="num">3</span>
+              <span><span class="step-title">Only their device can open it</span>
+              <span class="step-body">The server holds the envelope until their device collects it, then deletes it. Their device opens it and checks it really came from you.</span></span>
+            </button></li>
+          </ol>
+          <div class="stage" id="how-stage" role="tabpanel" aria-labelledby="how-tab-1" data-step="1">
+            <div class="stage-track">
+              <div class="stage-line"></div>
+              <div class="node you"><div class="tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M176,16H80A24,24,0,0,0,56,40V216a24,24,0,0,0,24,24h96a24,24,0,0,0,24-24V40A24,24,0,0,0,176,16ZM72,64H184V192H72Zm8-32h96a8,8,0,0,1,8,8v8H72V40A8,8,0,0,1,80,32Zm96,192H80a8,8,0,0,1-8-8v-8H184v8A8,8,0,0,1,176,224Z"/></svg><span class="keys"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M216.57,39.43A80,80,0,0,0,83.91,120.78L28.69,176A15.86,15.86,0,0,0,24,187.31V216a16,16,0,0,0,16,16H72a8,8,0,0,0,8-8V208H96a8,8,0,0,0,8-8V184h16a8,8,0,0,0,5.66-2.34l9.56-9.57A79.73,79.73,0,0,0,160,176h.1A80,80,0,0,0,216.57,39.43ZM224,98.1c-1.09,34.09-29.75,61.86-63.89,61.9H160a63.7,63.7,0,0,1-23.65-4.51,8,8,0,0,0-8.84,1.68L116.69,168H96a8,8,0,0,0-8,8v16H72a8,8,0,0,0-8,8v16H40V187.31l58.83-58.82a8,8,0,0,0,1.68-8.84A63.72,63.72,0,0,1,96,95.92c0-34.14,27.81-62.8,61.9-63.89A64,64,0,0,1,224,98.1ZM192,76a12,12,0,1,1-12-12A12,12,0,0,1,192,76Z"/></svg></span></div><span class="label">Your device</span></div>
+              <div class="node relay"><div class="tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M208,136H48a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,64H48V152H208v48Zm0-160H48A16,16,0,0,0,32,56v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V56A16,16,0,0,0,208,40Zm0,64H48V56H208v48ZM192,80a12,12,0,1,1-12-12A12,12,0,0,1,192,80Zm0,96a12,12,0,1,1-12-12A12,12,0,0,1,192,176Z"/></svg></div><span class="label">Server</span></div>
+              <div class="node them"><div class="tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M176,16H80A24,24,0,0,0,56,40V216a24,24,0,0,0,24,24h96a24,24,0,0,0,24-24V40A24,24,0,0,0,176,16ZM72,64H184V192H72Zm8-32h96a8,8,0,0,1,8,8v8H72V40A8,8,0,0,1,80,32Zm96,192H80a8,8,0,0,1-8-8v-8H184v8A8,8,0,0,1,176,224Z"/></svg><span class="keys"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M216.57,39.43A80,80,0,0,0,83.91,120.78L28.69,176A15.86,15.86,0,0,0,24,187.31V216a16,16,0,0,0,16,16H72a8,8,0,0,0,8-8V208H96a8,8,0,0,0,8-8V184h16a8,8,0,0,0,5.66-2.34l9.56-9.57A79.73,79.73,0,0,0,160,176h.1A80,80,0,0,0,216.57,39.43ZM224,98.1c-1.09,34.09-29.75,61.86-63.89,61.9H160a63.7,63.7,0,0,1-23.65-4.51,8,8,0,0,0-8.84,1.68L116.69,168H96a8,8,0,0,0-8,8v16H72a8,8,0,0,0-8,8v16H40V187.31l58.83-58.82a8,8,0,0,0,1.68-8.84A63.72,63.72,0,0,1,96,95.92c0-34.14,27.81-62.8,61.9-63.89A64,64,0,0,1,224,98.1ZM192,76a12,12,0,1,1-12-12A12,12,0,0,1,192,76Z"/></svg></span></div><span class="label">Their device</span></div>
+              <div class="envelope" aria-hidden="true"><span class="shut"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48ZM203.43,64,128,133.15,52.57,64ZM216,192H40V74.19l82.59,75.71a8,8,0,0,0,10.82,0L216,74.19V192Z"/></svg></span><span class="open"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M228.44,89.34l-96-64a8,8,0,0,0-8.88,0l-96,64A8,8,0,0,0,24,96V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V96A8,8,0,0,0,228.44,89.34ZM128,41.61l81.91,54.61-67,47.78H113.11l-67-47.78ZM40,200V111.53l65.9,47a8,8,0,0,0,4.65,1.49h34.9a8,8,0,0,0,4.65-1.49l65.9-47V200Z"/></svg></span></div>
+            </div>
+            <div class="stage-caption" aria-live="polite">
+              <div class="c1"><p class="c-title">Stays on your device</p><p class="c-body">identity key, prekeys, message history</p></div>
+              <div class="c2"><p class="c-title">The server receives</p><p class="c-body">to: tom · from: not stored · 364 bytes</p></div>
+              <div class="c3"><p class="c-title">After delivery</p><p class="c-body">server copy deleted · tom sees your message</p></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Proof -->
+      <section class="section container" id="proof" aria-labelledby="proof-title">
+        <div class="section-head reveal">
+          <p class="eyebrow">Proof</p>
+          <h2 id="proof-title" class="heading-2">Don't take our word for it. Check.</h2>
+          <p class="body-7 muted">There are no testimonials here, because privacy claims shouldn't rest on them. Everything that keeps you safe is written down and public.</p>
+        </div>
+        <div class="proof">
+          <a class="card reveal" href="https://github.com/pradeep-lingam-123/ephemera/blob/main/docs/PROTOCOL.md" rel="noopener">
+            <span class="icon-tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z"/></svg></span>
+            <h3 class="title-1">The protocol, in full</h3>
+            <p class="body-6">Every key, message format and rule the app follows, precise enough to build a second client from.</p>
+            <span class="go">Read the protocol<svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z"/></svg></span>
+          </a>
+          <a class="card reveal" href="https://github.com/pradeep-lingam-123/ephemera/blob/main/docs/THREAT-MODEL.md" rel="noopener">
+            <span class="icon-tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M120,136V96a8,8,0,0,1,16,0v40a8,8,0,0,1-16,0Zm8,48a12,12,0,1,0-12-12A12,12,0,0,0,128,184ZM224,56v56c0,52.72-25.52,84.67-46.93,102.19-23.06,18.86-46,25.27-47,25.53a8,8,0,0,1-4.2,0c-1-.26-23.91-6.67-47-25.53C57.52,196.67,32,164.72,32,112V56A16,16,0,0,1,48,40H208A16,16,0,0,1,224,56Zm-16,0L48,56l0,56c0,37.3,13.82,67.51,41.07,89.81A128.25,128.25,0,0,0,128,223.62a129.3,129.3,0,0,0,39.41-22.2C194.34,179.16,208,149.07,208,112Z"/></svg></span>
+            <h3 class="title-1">What it doesn't protect</h3>
+            <p class="body-6">The threat model lists the risks still open and every mistake found so far, not just the ones that are fixed.</p>
+            <span class="go">Read the threat model<svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z"/></svg></span>
+          </a>
+          <a class="card reveal" href="https://github.com/pradeep-lingam-123/ephemera" rel="noopener">
+            <span class="icon-tile"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z"/></svg></span>
+            <h3 class="title-1">The code and its tests</h3>
+            <p class="body-6">Checked against published test vectors, and by two real browsers that message and call each other through it.</p>
+            <span class="go">See the code<svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z"/></svg></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section class="section container" id="faq" aria-labelledby="faq-title">
+        <div class="section-head centred reveal">
+          <p class="eyebrow">Questions</p>
+          <h2 id="faq-title" class="heading-2">Before you start</h2>
+        </div>
+        <div class="faq reveal">
+          <details><summary>Do I need a phone number or an email address?<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg></summary>
+            <p class="answer">No. You choose a username and that's all. There is no password either: your browser proves who you are with keys it made itself.</p></details>
+          <details><summary>What can the server see?<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg></summary>
+            <p class="answer">Which username a message is for, roughly how big it is (every message is padded to one of a few fixed sizes) and when it arrived. It can't read messages, and it doesn't store who sent them.</p></details>
+          <details><summary>Can the people I message take screenshots?<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg></summary>
+            <p class="answer">Yes. View once and disappearing messages are removed from both devices, but no app can stop someone photographing their screen. Only send what you'd trust them with.</p></details>
+          <details><summary>What if I clear my browser or lose my device?<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg></summary>
+            <p class="answer">Your account and your messages go with it. There's no recovery, on purpose: nobody else holds a copy of your keys, not even the server.</p></details>
+          <details><summary>Can I use it on more than one device?<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg></summary>
+            <p class="answer">Not yet. Each account lives in one browser on one device.</p></details>
+          <details><summary>How do I know I'm talking to the right person?<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg></summary>
+            <p class="answer">Open the chat and compare your safety number with theirs, in person or over a channel you already trust. If all 60 digits match, nobody is in the middle, including the server. If their keys ever change, the chat stops until you check again.</p></details>
+          <details><summary>What happens to messages sent while I'm offline?<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg></summary>
+            <p class="answer">The server holds them, encrypted, for up to 30 days. Once your device collects a message, the server's copy is deleted.</p></details>
+          <details><summary>Has it been independently audited?<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg></summary>
+            <p class="answer">Not yet. The protocol, threat model and code are public, and an outside review is the next step. Until then, treat it as a well tested design rather than a reviewed one.</p></details>
+          <details><summary>Does it work for group chats?<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg></summary>
+            <p class="answer">No. Every chat and call is between two people.</p></details>
+        </div>
+      </section>
+
+      <!-- Final CTA with risk reversal -->
+      <section class="section container final" id="start" aria-labelledby="start-title">
+        <div class="card reveal">
+          <h2 id="start-title" class="heading-3">Start a private conversation</h2>
+          <p class="body-7 muted">Nothing to hand over. No phone number, email, password or payment details, now or later.</p>
+          <button type="button" class="primary button-md" id="btn-start">Create your account</button>
+          <div class="reassure">
+            <span class="pill"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>Keys stay on your device</span>
+            <span class="pill"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>No sender stored</span>
+            <span class="pill"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>No tracking or cookies</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container">
+        <div class="rule"></div>
+        <div class="footer-top">
+          <a class="wordmark" href="/"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M128,112a28,28,0,0,0-8,54.83V184a8,8,0,0,0,16,0V166.83A28,28,0,0,0,128,112Zm0,40a12,12,0,1,1,12-12A12,12,0,0,1,128,152Zm80-72H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Z"/></svg>ephemera</a>
+          <nav aria-label="Footer">
+            <ul>
+              <li><a href="#how">How it works</a></li>
+              <li><a href="#faq">Questions</a></li>
+              <li><a href="privacy.html">Privacy</a></li>
+              <li><a href="https://github.com/pradeep-lingam-123/ephemera" rel="noopener">Code</a></li>
+            </ul>
+          </nav>
+        </div>
+        <p class="small-print caption-5">ephemera has not been independently audited yet. Read the threat model before you rely on it for anything that matters.</p>
       </div>
-    </dialog>
+    </footer>
+  </div>
 
-    <div id="viewer" hidden>
-      <div class="viewer-body">
-        <p class="hint" id="viewer-note">Deleted after viewing. This app cannot stop the other person from photographing their screen.</p>
-        <div id="viewer-content"></div>
-        <button id="btn-viewer-close" type="button">Close and delete</button>
-      </div>
-    </div>
+  <!-- ================================================================ APP -->
+  <main id="shell" class="list" hidden>
+    <a class="skip-link" href="#conversation">Skip to conversation</a>
+    <aside id="sidebar" aria-label="Chats">
+      <header>
+        <div class="me"><span class="avatar" aria-hidden="true"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM74.08,197.5a64,64,0,0,1,107.84,0,87.83,87.83,0,0,1-107.84,0ZM96,120a32,32,0,1,1,32,32A32,32,0,0,1,96,120Zm97.76,66.41a79.66,79.66,0,0,0-36.06-28.75,48,48,0,1,0-59.4,0,79.66,79.66,0,0,0-36.06,28.75,88,88,0,1,1,131.52,0Z"/></svg></span><span id="me"></span></div>
+        <span id="status" class="status offline" title="Relay connection">offline</span>
+      </header>
+      <form id="new-chat">
+        <label for="new-chat-name" class="sr-only">Username to chat with</label>
+        <input id="new-chat-name" placeholder="Their username" autocomplete="off" spellcheck="false" autocapitalize="off">
+        <button type="submit">Open</button>
+      </form>
+      <p class="error" id="new-chat-error" role="alert"></p>
+      <ul id="chats"></ul>
+      <p class="sidebar-note caption-5">Messages are encrypted on this device. Clearing this browser's data deletes your account.</p>
+    </aside>
 
-    <div id="call-overlay" hidden>
-      <div class="call-body">
-        <p id="call-status"></p>
-        <video id="remote-video" autoplay playsinline></video>
-        <video id="local-video" autoplay playsinline muted></video>
-        <p class="hint" id="call-e2ee"></p>
-        <div class="actions">
-          <button id="btn-accept" type="button" hidden>Accept</button>
-          <button id="btn-hangup" type="button">Hang up</button>
+    <section id="conversation" tabindex="-1" aria-label="Conversation">
+      <div id="empty" class="empty-state">
+        <div class="inner">
+          <span class="icon-tile"><svg class="icon lg" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M140,128a12,12,0,1,1-12-12A12,12,0,0,1,140,128ZM84,116a12,12,0,1,0,12,12A12,12,0,0,0,84,116Zm88,0a12,12,0,1,0,12,12A12,12,0,0,0,172,116Zm60,12A104,104,0,0,1,79.12,219.82L45.07,231.17a16,16,0,0,1-20.24-20.24l11.35-34.05A104,104,0,1,1,232,128Zm-16,0A88,88,0,1,0,51.81,172.06a8,8,0,0,1,.66,6.54L40,216,77.4,203.53a7.85,7.85,0,0,1,2.53-.42,8,8,0,0,1,4,1.08A88,88,0,0,0,216,128Z"/></svg></span>
+          <h2 class="heading-6">Start a private conversation</h2>
+          <p class="body-6">Type someone's username to open a chat. The first time you talk, compare safety numbers so you know nobody is in the middle.</p>
         </div>
       </div>
-    </div>
+      <div id="chat" hidden>
+        <header id="conv-header">
+          <div class="who">
+            <button id="btn-back" type="button" class="ghost icon-only" aria-label="Back to chats"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"/></svg></button>
+            <h2 id="peer-name"></h2>
+            <span id="peer-badge" class="badge"></span>
+          </div>
+          <div class="actions">
+            <button id="btn-safety" type="button" class="small" title="Safety number"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.26,47,25.53a8,8,0,0,0,4.2,0c1-.27,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0ZM82.34,141.66a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35a8,8,0,0,1,11.32,11.32l-56,56a8,8,0,0,1-11.32,0Z"/></svg><span class="label">Safety number</span></button>
+            <button id="btn-call" type="button" class="small" title="Video call"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M222.37,158.46l-47.11-21.11-.13-.06a16,16,0,0,0-15.17,1.4,8.12,8.12,0,0,0-.75.56L134.87,160c-15.42-7.49-31.34-23.29-38.83-38.51l20.78-24.71c.2-.25.39-.5.57-.77a16,16,0,0,0,1.32-15.06l0-.12L97.54,33.64a16,16,0,0,0-16.62-9.52A56.26,56.26,0,0,0,32,80c0,79.4,64.6,144,144,144a56.26,56.26,0,0,0,55.88-48.92A16,16,0,0,0,222.37,158.46ZM176,208A128.14,128.14,0,0,1,48,80,40.2,40.2,0,0,1,82.87,40a.61.61,0,0,0,0,.12l21,47L83.2,111.86a6.13,6.13,0,0,0-.57.77,16,16,0,0,0-1,15.7c9.06,18.53,27.73,37.06,46.46,46.11a16,16,0,0,0,15.75-1.14,8.44,8.44,0,0,0,.74-.56L168.89,152l47,21.05h0s.08,0,.11,0A40.21,40.21,0,0,1,176,208Z"/></svg><span class="label">Call</span></button>
+          </div>
+        </header>
+        <div id="banner" role="alert" hidden></div>
+        <ol id="messages" aria-live="polite"></ol>
+        <form id="composer">
+          <div class="options caption-2">
+            <label><input type="checkbox" id="opt-oneview"> View once</label>
+            <label>Disappear after
+              <select id="opt-ttl">
+                <option value="0">off</option>
+                <option value="30000">30 seconds</option>
+                <option value="300000">5 minutes</option>
+                <option value="3600000">1 hour</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <button type="button" id="btn-attach" class="ghost icon-only" title="Attach a file" aria-label="Attach a file"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M209.66,122.34a8,8,0,0,1,0,11.32l-82.05,82a56,56,0,0,1-79.2-79.21L147.67,35.73a40,40,0,1,1,56.61,56.55L105,193A24,24,0,1,1,71,159L154.3,74.38A8,8,0,1,1,165.7,85.6L82.39,170.31a8,8,0,1,0,11.27,11.36L192.93,81A24,24,0,1,0,159,47L59.76,147.68a40,40,0,1,0,56.53,56.62l82.06-82A8,8,0,0,1,209.66,122.34Z"/></svg></button>
+            <input type="file" id="file" hidden>
+            <button type="button" id="btn-audio" class="ghost icon-only" title="Record a voice note" aria-label="Record a voice note"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z"/></svg></button>
+            <button type="button" id="btn-video" class="ghost icon-only" title="Record a video note" aria-label="Record a video note"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M251.77,73a8,8,0,0,0-8.21.39L208,97.05V72a16,16,0,0,0-16-16H32A16,16,0,0,0,16,72V184a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V159l35.56,23.71A8,8,0,0,0,248,184a8,8,0,0,0,8-8V80A8,8,0,0,0,251.77,73ZM192,184H32V72H192V184Zm48-22.95-32-21.33V116.28L240,95Z"/></svg></button>
+            <label for="text" class="sr-only">Message</label>
+            <input id="text" autocomplete="off" placeholder="Message">
+            <button type="submit" id="btn-send" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M227.32,28.68a16,16,0,0,0-15.66-4.08l-.15,0L19.57,82.84a16,16,0,0,0-2.49,29.8L102,154l41.3,84.87A15.86,15.86,0,0,0,157.74,248q.69,0,1.38-.06a15.88,15.88,0,0,0,14-11.51l58.2-191.94c0-.05,0-.1,0-.15A16,16,0,0,0,227.32,28.68ZM157.83,231.85l-.05.14,0-.07-40.06-82.3,48-48a8,8,0,0,0-11.31-11.31l-48,48L24.08,98.25l-.07,0,.14,0L216,40Z"/></svg><span class="sr-only">Send</span></button>
+          </div>
+        </form>
+      </div>
+    </section>
   </main>
+
+  <dialog id="safety-dialog" aria-labelledby="safety-title">
+    <h3 id="safety-title">Safety number</h3>
+    <p>Compare this with <strong id="safety-peer"></strong> in person or over a channel you already trust. If every digit matches, nobody is in the middle, including the server.</p>
+    <pre id="safety-number"></pre>
+    <div class="actions">
+      <button id="btn-safety-close" type="button" class="small">Close</button>
+      <button id="btn-verify" type="button" class="small primary">They match: mark verified</button>
+    </div>
+  </dialog>
+
+  <div id="viewer" hidden>
+    <div class="viewer-body" role="dialog" aria-modal="true" aria-label="View once">
+      <p class="hint" id="viewer-note">Deleted after viewing. This app can't stop the other person from photographing their screen.</p>
+      <div id="viewer-content"></div>
+      <button id="btn-viewer-close" type="button" class="primary">Close and delete</button>
+    </div>
+  </div>
+
+  <div id="call-overlay" hidden>
+    <div class="call-body" role="dialog" aria-modal="true" aria-label="Call">
+      <p id="call-status"></p>
+      <video id="remote-video" autoplay playsinline></video>
+      <video id="local-video" autoplay playsinline muted></video>
+      <p class="hint" id="call-e2ee"></p>
+      <div class="actions">
+        <button id="btn-accept" type="button" hidden><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M144.27,45.93a8,8,0,0,1,9.8-5.66,86.22,86.22,0,0,1,61.66,61.66,8,8,0,0,1-5.66,9.8A8.23,8.23,0,0,1,208,112a8,8,0,0,1-7.73-5.94,70.35,70.35,0,0,0-50.33-50.33A8,8,0,0,1,144.27,45.93Zm-2.33,41.8c13.79,3.68,22.65,12.54,26.33,26.33A8,8,0,0,0,176,120a8.23,8.23,0,0,0,2.07-.27,8,8,0,0,0,5.66-9.8c-5.12-19.16-18.5-32.54-37.66-37.66a8,8,0,1,0-4.13,15.46Zm81.94,95.35A56.26,56.26,0,0,1,168,232C88.6,232,24,167.4,24,88A56.26,56.26,0,0,1,72.92,32.12a16,16,0,0,1,16.62,9.52l21.12,47.15,0,.12A16,16,0,0,1,109.39,104c-.18.27-.37.52-.57.77L88,129.45c7.49,15.22,23.41,31,38.83,38.51l24.34-20.71a8.12,8.12,0,0,1,.75-.56,16,16,0,0,1,15.17-1.4l.13.06,47.11,21.11A16,16,0,0,1,223.88,183.08Zm-15.88-2s-.07,0-.11,0h0l-47-21.05-24.35,20.71a8.44,8.44,0,0,1-.74.56,16,16,0,0,1-15.75,1.14c-18.73-9.05-37.4-27.58-46.46-46.11a16,16,0,0,1,1-15.7,6.13,6.13,0,0,1,.57-.77L96,95.15l-21-47a.61.61,0,0,1,0-.12A40.2,40.2,0,0,0,40,88,128.14,128.14,0,0,0,168,216,40.21,40.21,0,0,0,208,181.07Z"/></svg>Accept</button>
+        <button id="btn-hangup" type="button"><svg class="icon sm" aria-hidden="true" focusable="false" viewBox="0 0 256 256" fill="currentColor"><path d="M231.59,90.13h0C175.44,34,80.56,34,24.41,90.13c-20,20-21.92,49.49-4.69,71.71A16,16,0,0,0,32.35,168a15.8,15.8,0,0,0,5.75-1.08l49-17.37.29-.11a16,16,0,0,0,9.75-11.73l5.9-29.52a76.52,76.52,0,0,1,49.68-.11h0l6.21,29.75a16,16,0,0,0,9.72,11.59l.29.11,49,17.39a16,16,0,0,0,18.38-5.06C253.51,139.62,251.58,110.13,231.59,90.13ZM223.67,152l-.3-.12-48.82-17.33-6.21-29.74A16,16,0,0,0,158,93a92.56,92.56,0,0,0-60.34.13,16,16,0,0,0-10.32,12l-5.9,29.51L32.63,151.86c-.1,0-.17.13-.27.17-12.33-15.91-11-36.23,3.36-50.58,25-25,58.65-37.53,92.28-37.53s67.27,12.51,92.28,37.53C234.61,115.8,236,136.12,223.67,152Zm.32,48a8,8,0,0,1-8,8H40a8,8,0,0,1,0-16H216A8,8,0,0,1,224,200Z"/></svg><span id="hangup-label">Hang up</span></button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
