@@ -183,6 +183,7 @@ async fn end_to_end_encrypted_message_through_the_relay(db: PgPool) {
     let env = PreKeyEnvelope {
         ik_sig_a: *alice.id.public().sign.as_bytes(),
         ik_dh_a: *alice.id.public().dh.as_bytes(),
+        ik_dh_sig: alice.id.bind_dh().to_bytes(),
         ek_a: *initial.ek_a.as_bytes(),
         spk_id: initial.spk_id,
         opk_id: initial.opk_id,

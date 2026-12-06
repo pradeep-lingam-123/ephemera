@@ -77,6 +77,15 @@ without TLS a network attacker replaces the code and every guarantee with it.
 TA-5 now says where TLS is load-bearing, and R-9 names what no transport can
 fix: the operator who serves the client can serve a modified one.
 
+Designing sealed sender turned up the most serious one. A first message
+carried the sender's signing key and agreement key with nothing binding the
+two, and the receiver never checked. A malicious relay could pair a user's
+real signing key with an agreement key of its own and impersonate them to
+anyone they had not yet talked to. Safety numbers would still match, because
+they are computed from the genuine signing key. A test reproduced the attack
+against the old code; first messages now carry the sender's own binding
+signature, checked before anything else (T-27).
+
 Calls were specified to derive SFrame keys from the ratchet root. Writing the
 key schedule showed the two parties' root keys advance at different moments,
 so at call time they generally do not share one. Each side now sends a
@@ -102,9 +111,9 @@ Requires a current stable Rust toolchain and Postgres 16 for the relay tests
     DATABASE_URL=postgres://ephemera:devonly@127.0.0.1:5432/ephemera cargo test --workspace
     node --test web/tests/sframe.test.mjs
 
-95 Rust tests pass: RFC 5869, RFC 7748, RFC 8032 and RFC 9605 vectors,
+96 Rust tests pass: RFC 5869, RFC 7748, RFC 8032 and RFC 9605 vectors,
 an ML-KEM-768 cross-check against a second implementation, wire-format round
-trips and rejections, tests for all twenty-one conformance items in
+trips and rejections, tests for all twenty-two conformance items in
 `PROTOCOL.md` §11, and relay integration tests against a real database
 (including ten concurrent fetches of a one-view blob, exactly one of which
 succeeds). Three Node tests check the browser's SFrame worker against the

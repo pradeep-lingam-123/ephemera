@@ -10,10 +10,12 @@
 /// Four-byte magic prefixing every envelope.
 pub const MAGIC: [u8; 4] = *b"EPHM";
 /// Protocol version this crate encodes and accepts. Version 2 added the
-/// ML-KEM ciphertext to `PreKeyEnvelope` (PROTOCOL.md 6.2). Version 1
-/// envelopes are rejected outright, so no peer can be talked into the
-/// classical-only handshake (T-24).
-pub const VERSION: u8 = 0x02;
+/// ML-KEM ciphertext to `PreKeyEnvelope` (PROTOCOL.md 6.2). Version 3 added
+/// the initiator's identity binding signature, without which a relay could
+/// pair someone else's signing key with its own agreement key (T-27).
+/// Older envelopes are rejected outright, so no peer can be talked into
+/// either weaker handshake (T-24).
+pub const VERSION: u8 = 0x03;
 /// Envelopes larger than this are rejected (PROTOCOL.md 6.4).
 pub const MAX_ENVELOPE: usize = 64 * 1024;
 /// Sentinel `opk_id` meaning no one-time prekey was available.
@@ -72,6 +74,9 @@ pub struct PreKeyEnvelope {
     pub ik_sig_a: [u8; 32],
     /// Initiator X25519 agreement key.
     pub ik_dh_a: [u8; 32],
+    /// Ed25519 signature by `ik_sig_a` over `CTX_IKDH || ik_dh_a`. Binds the
+    /// agreement key to the identity the responder pins (PROTOCOL.md 6.2).
+    pub ik_dh_sig: [u8; 64],
     /// Initiator ephemeral key.
     pub ek_a: [u8; 32],
     /// Signed prekey identifier used.
@@ -210,10 +215,11 @@ impl PreKeyEnvelope {
     /// Encode to bytes including the 8-byte envelope header.
     pub fn encode(&self) -> Vec<u8> {
         let inner = self.inner.encode();
-        let mut out = Vec::with_capacity(HEADER_LEN + 112 + PQ_CT_LEN + inner.len());
+        let mut out = Vec::with_capacity(HEADER_LEN + 176 + PQ_CT_LEN + inner.len());
         write_header(&mut out, TYPE_PREKEY);
         out.extend_from_slice(&self.ik_sig_a);
         out.extend_from_slice(&self.ik_dh_a);
+        out.extend_from_slice(&self.ik_dh_sig);
         out.extend_from_slice(&self.ek_a);
         out.extend_from_slice(&self.spk_id.to_be_bytes());
         out.extend_from_slice(&self.opk_id.to_be_bytes());
@@ -248,6 +254,8 @@ impl Envelope {
             TYPE_PREKEY => {
                 let ik_sig_a = r.key()?;
                 let ik_dh_a = r.key()?;
+                let mut ik_dh_sig = [0u8; 64];
+                ik_dh_sig.copy_from_slice(r.take(64)?);
                 let ek_a = r.key()?;
                 let spk_id = r.u32()?;
                 let opk_id = r.u32()?;
@@ -263,6 +271,7 @@ impl Envelope {
                 Envelope::PreKey(PreKeyEnvelope {
                     ik_sig_a,
                     ik_dh_a,
+                    ik_dh_sig,
                     ek_a,
                     spk_id,
                     opk_id,

@@ -1,8 +1,8 @@
 # Protocol specification
 
 **Project:** `ephemera`
-**Version:** 0.7
-**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3). v0.7 pads every message and attachment (§7.3, closing O-4).
+**Version:** 0.8
+**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3). v0.7 pads every message and attachment (§7.3, closing O-4). v0.8 binds the initiator's agreement key to its identity in every first message (§4.2, §6.2; THREAT-MODEL.md T-27).
 **Companion document:** `THREAT-MODEL.md` — goal and threat IDs referenced here (`G-*`, `T-*`) are defined there.
 
 Requirement keywords (MUST, SHOULD, MAY) follow RFC 2119.
@@ -159,7 +159,11 @@ AD_ident = Encode(IK_sig_A) || Encode(IK_sig_B)
 
 ### 4.2 Bob's side
 
-Bob derives the same `SK` using the private counterparts. He MUST:
+Bob derives the same `SK` using the private counterparts. He MUST, before anything else:
+
+0. Verify `ik_dh_sig`: an Ed25519 signature by `IK_sig_A` over `"ephemera_ikdh_v1" || IK_dh_A`, the same binding a bundle carries (§3.2), with strict verification (§1.2). Reject the envelope if it fails. Only `IK_dh_A` enters the key agreement, but `IK_sig_A` is what Bob pins and what the safety number is computed from. Without this check, a relay can put Alice's real signing key next to an X25519 key it controls, complete PQXDH with Bob as Alice, and leave the safety number matching the genuine one (THREAT-MODEL.md T-27).
+
+Then:
 
 1. Reject if `opk_id` refers to an already-consumed OPK (T-3).
 2. Reject if `pq_id` refers to an already-consumed one-time PQ prekey (T-3). Last-resort PQ prekeys are reusable.
@@ -273,7 +277,7 @@ Established ◄─────────────────────�
 ```
 Offset  Size  Field
 0       4     magic       = "EPHM"
-4       1     version     = 0x02
+4       1     version     = 0x03
 5       1     type        0x01 PreKeyEnvelope | 0x02 RatchetMessage
 6       2     reserved    = 0x0000, MUST be zero, receiver MUST reject otherwise
 8       ...   body
@@ -286,16 +290,17 @@ Offset  Size  Field
 ```
 0    32   ik_sig_a
 32   32   ik_dh_a
-64   32   ek_a
-96   4    spk_id
-100  4    opk_id
-104  4    pq_id
-108  1088 pq_ct    ML-KEM-768 ciphertext
-1196 4    inner_len
-1200 ...  inner    a complete RatchetMessage, magic and all
+64   64   ik_dh_sig  Ed25519 by ik_sig_a over "ephemera_ikdh_v1" || ik_dh_a (§4.2)
+128  32   ek_a
+160  4    spk_id
+164  4    opk_id
+168  4    pq_id
+172  1088 pq_ct      ML-KEM-768 ciphertext
+1260 4    inner_len
+1264 ...  inner      a complete RatchetMessage, magic and all
 ```
 
-Version `0x01` envelopes, which had no `pq_id` or `pq_ct`, MUST be rejected.
+Version `0x01` envelopes, which had no `pq_id` or `pq_ct`, and version `0x02` envelopes, which had no `ik_dh_sig`, MUST be rejected.
 
 **RatchetMessage (type 0x02)**
 
@@ -585,6 +590,7 @@ The relay validates only what routing needs: base64, the 64 KiB ceiling (§6.4) 
 19. **State round trip** — a session exported and re-imported mid-conversation MUST continue in both directions; truncated state or an unknown `STATE_VERSION` MUST be rejected.
 20. **Safety numbers** — both parties MUST compute the same 60 digits, and substituting either identity key MUST change them.
 21. **Padding** — a 2-byte and a 200-byte text MUST produce envelopes of identical length; a body that does not fit 32,768 bytes MUST be refused before the ratchet advances; non-zero padding or a non-canonical length MUST be rejected; Padmé MUST match the formula in §7.3 and stay within 12% overhead.
+22. **Identity binding** — a `PreKeyEnvelope` whose `ik_dh_a` is not signed by `ik_sig_a` MUST be rejected before any key agreement, pin or prekey consumption, including when `ik_sig_a` is a genuine identity key (T-27).
 
 Tests 4–6 SHOULD additionally be expressed as `proptest` properties over randomised delivery orderings.
 

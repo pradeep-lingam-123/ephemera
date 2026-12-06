@@ -2,7 +2,7 @@
 
 **Project:** `ephemera` (working name)
 **Document status:** Phases 1 to 5 implemented
-**Version:** 0.7
+**Version:** 0.8
 **Last reviewed:** 2026-12-05
 
 ---
@@ -159,6 +159,7 @@ Listing these is a security control in its own right: a guarantee the UI implies
 | T-20 | Dependency compromise in the supply chain | `cargo-audit` and `cargo-deny` in CI as blocking checks; lockfile committed; SBOM generated per release |
 | T-21 | Username enumeration via registration or lookup timing | Constant-time-ish uniform responses on lookup; per-IP rate limiting; accepted as low severity (A-7) |
 | T-26 | A network attacker modifies the web client in transit and injects script that reads keys or plaintext | TLS 1.3 only, HSTS so browsers refuse plain HTTP after the first visit, and a CSP with no inline script, so injected markup cannot run. X25519MLKEM768 preferred, so recorded handshakes stay confidential (PROTOCOL.md §14.3). Does not cover the operator serving modified code (R-9) |
+| T-27 | The relay impersonates a user to someone they have never talked to, by pairing the victim's real Ed25519 identity key with an X25519 key it controls in a first message. It completes PQXDH, the recipient pins the genuine signing key, and the safety number matches | The first message carries the victim's own signature binding the two keys (PROTOCOL.md §4.2 step 0, §6.2), checked before the key is used. The relay cannot forge it. Conformance item 22 |
 
 
 ---
@@ -240,3 +241,14 @@ Re-open this document when any of the following occur:
   records the in-transit attack and its mitigations, and R-9 the part no
   transport can fix, an operator serving modified code. Caught while writing
   the TLS deployment.
+- **T-27, v0.7 → v0.8.** First messages carried the initiator's two
+  identity keys with no signature binding them, and the responder never
+  checked one. Bundles did, and the comment on `verify_binding` said clients
+  MUST call it before using the agreement key, but the receiving path
+  skipped it. A malicious relay could therefore impersonate any user to
+  anyone they had not yet talked to, and safety-number comparison would not
+  catch it, because the pinned signing key was the genuine one. Caught while
+  designing sealed sender, reading how the responder learns who the sender
+  is; confirmed with a test that succeeded against the old code. Fixed by
+  carrying and checking the binding signature, with wire version 0x03 so
+  older first messages are refused.

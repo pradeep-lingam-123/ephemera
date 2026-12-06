@@ -417,6 +417,7 @@ impl Account {
             (Some(pending), SessionPhase::PendingInitial) => PreKeyEnvelope {
                 ik_sig_a: *my_ik.sign.as_bytes(),
                 ik_dh_a: *my_ik.dh.as_bytes(),
+                ik_dh_sig: self.identity.bind_dh().to_bytes(),
                 ek_a: pending.ek_a,
                 spk_id: pending.spk_id,
                 opk_id: pending.opk_id,
@@ -468,6 +469,17 @@ impl Account {
     ) -> Result<(Zeroizing<Vec<u8>>, bool)> {
         let claimed =
             VerifyingKey::from_bytes(&env.ik_sig_a).map_err(|_| ClientError::Malformed)?;
+        // The agreement key must be signed by the identity we are about to
+        // pin. Without this, a relay pairs someone else's signing key with
+        // its own X25519 key, completes PQXDH, and the safety number still
+        // matches the genuine identity (T-27). Checked before anything else
+        // looks at the envelope.
+        IdentityPublic {
+            sign: claimed,
+            dh: PublicKey::from(env.ik_dh_a),
+        }
+        .verify_binding(&Signature::from_bytes(&env.ik_dh_sig))
+        .map_err(|_| ClientError::Rejected("identity binding signature invalid".into()))?;
         if let Some(p) = self.peers.get_mut(from) {
             if p.identity != claimed {
                 // A different key for a known name: the relay may be
@@ -886,6 +898,53 @@ mod tests {
         );
         assert_eq!(bob.opks.len(), 99, "the used OPK is deleted");
         assert_eq!(bob.pq_one_time.len(), 99, "the used ML-KEM key is deleted");
+    }
+
+    /// A malicious relay pairs Alice's real Ed25519 key with an X25519 key of
+    /// its own and opens a session with Bob as "alice". It can run PQXDH,
+    /// because only `ik_dh` enters the key agreement. Without the binding
+    /// signature, Bob would pin Alice's genuine signing key, so the safety
+    /// number would match the real Alice's and verification would not
+    /// detect the impostor (T-1, keys::IdentityPublic::verify_binding).
+    #[test]
+    fn relay_cannot_pair_alices_signing_key_with_its_own_dh_key() {
+        let alice = Account::create("alice");
+        let mut bob = Account::create("bob");
+        let mut relay = FakeRelay::new(&mut bob);
+        let bundle = parse_bundle(&relay.bundle()).unwrap();
+
+        // The relay's own identity: it holds this X25519 private key.
+        let relay_id = IdentityKeyPair::generate();
+        let (sk, initial) = x3dh::initiate(&relay_id, &bundle).unwrap();
+        let alice_sig = alice.identity.public().sign;
+        let ad = x3dh::associated_data(&alice_sig, &bundle.identity.sign);
+        let mut session =
+            SessionState::initiator(sk, ad, bundle.identity.sign, bundle.spk_pub).unwrap();
+        let body = Content {
+            content_type: content::TYPE_TEXT,
+            flags: 0,
+            sent_at_ms: 1,
+            ttl_ms: 0,
+            body: b"hi bob, it's alice".to_vec(),
+        }
+        .encode()
+        .unwrap();
+        let forged = Envelope::PreKey(PreKeyEnvelope {
+            ik_sig_a: *alice_sig.as_bytes(),
+            ik_dh_a: *relay_id.public().dh.as_bytes(),
+            ik_dh_sig: relay_id.bind_dh().to_bytes(), // the relay cannot sign as Alice
+            ek_a: *initial.ek_a.as_bytes(),
+            spk_id: initial.spk_id,
+            opk_id: initial.opk_id,
+            pq_id: initial.pq_id,
+            pq_ct: initial.pq_ct.0.clone(),
+            inner: session.encrypt(&body).unwrap(),
+        })
+        .encode();
+
+        let before = bob.export();
+        assert!(bob.decrypt("alice", &forged).is_err(), "impostor accepted");
+        assert_eq!(*bob.export(), *before, "nothing pinned, no key consumed");
     }
 
     /// Conformance item 21 end to end (PROTOCOL.md 7.3, 11).

@@ -26,6 +26,7 @@ fn prekey_envelope_roundtrips() {
     let env = PreKeyEnvelope {
         ik_sig_a: [1; 32],
         ik_dh_a: [2; 32],
+        ik_dh_sig: [9; 64],
         ek_a: [3; 32],
         spk_id: 9,
         opk_id: OPK_NONE,
@@ -41,12 +42,15 @@ fn prekey_envelope_roundtrips() {
 }
 
 #[test]
-fn version_one_is_rejected() {
+fn older_versions_are_rejected() {
     // v1 envelopes carried no ML-KEM ciphertext. Accepting one would let an
     // attacker steer a peer into the classical-only handshake (T-24).
+    // v2 first messages carried no identity binding signature (T-27).
     let mut bytes = sample_ratchet().encode();
-    bytes[4] = 0x01;
-    assert_eq!(Envelope::decode(&bytes), Err(WireError::BadVersion(0x01)));
+    for old in [0x01, 0x02] {
+        bytes[4] = old;
+        assert_eq!(Envelope::decode(&bytes), Err(WireError::BadVersion(old)));
+    }
 }
 
 #[test]
@@ -54,6 +58,7 @@ fn truncated_pq_ciphertext_is_rejected() {
     let env = PreKeyEnvelope {
         ik_sig_a: [1; 32],
         ik_dh_a: [2; 32],
+        ik_dh_sig: [9; 64],
         ek_a: [3; 32],
         spk_id: 9,
         opk_id: 3,
