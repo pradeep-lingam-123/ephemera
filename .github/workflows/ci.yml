@@ -52,7 +52,7 @@ jobs:
       - name: Build the WebAssembly client
         run: cargo build -p ephemera-web --release --target wasm32-unknown-unknown
       - name: SFrame worker against RFC 9605 vectors
-        run: node --test web/tests/sframe.test.mjs
+        run: node --test web/tests/sframe.test.mjs web/tests/media.test.mjs
 
   deploy:
     runs-on: ubuntu-latest

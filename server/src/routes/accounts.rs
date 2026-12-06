@@ -7,8 +7,11 @@ use base64::Engine;
 use ed25519_dalek::Signature;
 use serde::{Deserialize, Serialize};
 
+use std::time::Duration;
+
 use crate::auth;
 use crate::error::{ApiError, ApiResult};
+use crate::limits::ClientIp;
 use crate::AppState;
 
 /// Usernames that collide with static routes under `/v1/keys/`. Registering
@@ -61,10 +64,21 @@ pub fn decode_fixed(s: &str, expected: usize) -> ApiResult<Vec<u8>> {
 /// courtesy check that keeps unusable rows out of the database. Clients MUST
 /// NOT rely on it, because the server is untrusted (T-1). A duplicate
 /// username is 409, not 500.
+///
+/// Each client network may register `register_per_hour` accounts (T-31):
+/// every per-account limit is only as strong as the cost of another account.
 pub async fn register(
     State(state): State<AppState>,
+    ip: ClientIp,
     Json(req): Json<RegisterRequest>,
 ) -> ApiResult<Json<RegisterResponse>> {
+    let max = state.config.register_per_hour as u64;
+    if !state
+        .limits
+        .spend(ip.subject(), "register", 1, max, Duration::from_secs(3600))
+    {
+        return Err(ApiError::RateLimited);
+    }
     if !valid_username(&req.username) {
         return Err(ApiError::BadRequest);
     }

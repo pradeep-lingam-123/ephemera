@@ -194,6 +194,25 @@ def main():
         shot(bob, "02-attachment")
         print("4. image sealed, uploaded as an opaque blob, fetched and decrypted")
 
+        # A sender chooses the type. SVG opened in its own tab would run its
+        # script on this origin, so it must arrive as an opaque download (T-30).
+        svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>document.title='pwned'</script></svg>"
+        alice.set_input_files("#file", files=[{"name": "cat.svg", "mimeType": "image/svg+xml", "buffer": svg}])
+        link = bob.locator(".msg.in a[download]").last
+        expect(link).to_be_visible(timeout=15_000)
+        assert bob.locator(".msg.in img").count() == 1, "the SVG was not shown as an image"
+        # What "Open link in new tab" does: navigate straight to the blob.
+        tab = bob.context.new_page()
+        try:
+            tab.goto(link.get_attribute("href"), timeout=5_000)
+        except Exception:
+            pass  # a download aborts the navigation, which is the point
+        tab.wait_for_timeout(500)
+        assert tab.title() != "pwned", "script in an attachment ran on the app's origin"
+        assert tab.evaluate("() => !document.querySelector('svg')"), "the SVG was rendered"
+        tab.close()
+        print("4a. hostile SVG arrives as an opaque download: not shown as an image, no script when opened in its own tab")
+
         # -- view once ----------------------------------------------------
         alice.check("#opt-oneview")
         send_text(alice, "view-once secret")

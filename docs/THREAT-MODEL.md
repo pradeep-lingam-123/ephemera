@@ -2,8 +2,8 @@
 
 **Project:** `ephemera` (working name)
 **Document status:** Phases 1 to 5 implemented
-**Version:** 0.9
-**Last reviewed:** 2026-12-05
+**Version:** 0.10
+**Last reviewed:** 2026-12-06
 
 ---
 
@@ -138,8 +138,9 @@ Listing these is a security control in its own right: a guarantee the UI implies
 | T-9 | Blob store enumeration reveals ciphertext volumes and sizes | 256-bit unguessable blob IDs; no list endpoint; authenticated fetch bound to the intended recipient |
 | T-10 | Race condition allows two successful GETs on a one-view blob | Atomic compare-and-delete: a single `UPDATE … WHERE state = 'unread' RETURNING …` transaction, never read-then-delete |
 | T-11 | Recipient device clock manipulation extends a disappearing-message timer | Timer starts at local view time on a monotonic clock; `sent_at_ms` is advisory only; loss of the monotonic reference (restart, reboot, tab discard) expires the content — fail closed. A server-attested timestamp is not constructible: the server cannot write into a payload it cannot read. See PROTOCOL.md §8.2 |
-| T-12 | Decrypted media persisted to disk cache or OS thumbnail pipeline | Decrypt to an in-memory buffer, render from a blob URL, revoke and zeroise on dismissal; never hand the plaintext to a platform media API that caches |
+| T-12 | Decrypted media persisted to disk cache or OS thumbnail pipeline | Decrypt to an in-memory buffer, render from a blob URL typed by an allow-list (T-30), revoke and zeroise on dismissal; never hand the plaintext to a platform media API that caches |
 | T-13 | Attachment key reuse across blobs | One random content encryption key per blob, generated at encrypt time, transported only inside the ratcheted message body |
+| T-30 | A sender declares an attachment as `text/html` or `image/svg+xml`. Opened in its own tab ("Open image in new tab", "Open link in new tab"), the `blob:` document does not inherit the app's CSP, so the sender's script runs on the app's origin and can use the non-extractable storage key to decrypt every stored record | The client never gives the browser a sender's type: blobs are typed from an allow-list of inert raster image, audio and video types, and anything else becomes `application/octet-stream`, which browsers download rather than render (`web/js/media.js`; PROTOCOL.md §7.1). Proven in a browser by e2e step 4a, which fails on the old code |
 
 ### Real-time calls
 
@@ -162,6 +163,7 @@ Listing these is a security control in its own right: a guarantee the UI implies
 | T-27 | The relay impersonates a user to someone they have never talked to, by pairing the victim's real Ed25519 identity key with an X25519 key it controls in a first message. It completes PQXDH, the recipient pins the genuine signing key, and the safety number matches | The first message carries the victim's own signature binding the two keys (PROTOCOL.md §4.2 step 0, §6.2), checked before the key is used. The relay cannot forge it. Conformance item 22 |
 | T-28 | The relay issues a sender certificate pairing a victim's username and signing key with an agreement key it controls, to impersonate the victim in a first message | The sealed block also carries the victim's own binding signature over the agreement key, which the relay cannot forge (PROTOCOL.md §15.5 step 5); pinned identities and safety numbers apply as before. The relay key is pinned on first use, so a swapped key is refused |
 | T-29 | Garbage envelopes force trial decryption of every header against every session | Each trial is one 80-byte AEAD; the cost per envelope is bounded by sessions × (distinct skipped header keys + 2), and skipped keys are capped (T-6). The relay rate-limits sends per account (600 per minute) |
+| T-31 | One client or account exhausts what the relay stores or hands out: challenges for arbitrary strings (up to the 1 MiB body limit, without an account), unlimited registration multiplying every per-account limit, attachment bytes (60 uploads of 25 MiB a minute, kept 30 days), TURN allocations (each credential allows 4 of coturn's shared 400), signed prekeys | Challenges only for names that could be registered. Per client network (IPv4 address or IPv6 /64): 10 registrations an hour, 60 challenges plus verifications a minute. Per account: 1 GiB of attachments a day, 30 TURN credentials an hour, 10 stored signed prekeys. The address comes from Caddy's `X-Forwarded-For` only when `TRUST_FORWARDED_FOR` is set, and is held in memory for its window and never written (T-19). Each limit has a test in `server/tests/abuse_limits.rs` that failed before it existed. What is left is R-11 |
 
 
 ---
@@ -192,6 +194,7 @@ This feature attracts more overclaiming than any other, so it is specified exact
 | R-8 | TURN sees call metadata: frame sizes and timing, and for video the first 10 bytes of key frames and 3 of delta frames, which reveal key-frame timing and the resolution | The VP8 depacketizer needs those bytes to find key frames. They are authenticated as SFrame metadata, so TURN can read them but not change them | Revisit with the SFrame RTP payload format |
 | R-9 | The relay operator serves the web client, so a malicious or compelled operator (ADV-3, ADV-7) can give one user a modified client that leaks their keys. TLS cannot help: the operator holds the certificate. Nothing in the browser detects it | Every web-delivered E2EE client has this property. Native apps with reproducible builds, or a code-transparency log the browser checks, close it | With the Android client (R-4) |
 | R-10 | Sealed sender protects what the relay keeps, not what it sees live. Sockets are authenticated, so a relay malicious at the moment of sending can record each envelope's sender; timing links a send to the delivery that follows it; first messages of one handshake share `EK_A` in clear | Hiding the sender from a live relay needs anonymous submission (no authenticated socket) and abuse controls without identity, a different design. What is closed is the stored record: ADV-3 and ADV-7 after the fact | Not planned |
+| R-11 | Limits per address are coarse both ways: many addresses (a botnet, an IPv6 /48) get many budgets, and many people behind one address (carrier NAT, a campus) share one. Any account can fill another's mailbox (10,000 envelopes) and, under sealed sender, the relay cannot say which account did; draining one-time prekeys (T-2) likewise scales with accounts | NG-5: availability is rate limiting only. Stronger controls each change the product: proof of work or invitations at sign-up, or per-contact delivery tokens as Signal's unidentified-access keys do | Before open sign-up |
 
 ---
 
@@ -266,3 +269,16 @@ Re-open this document when any of the following occur:
   only once the relay no longer knows senders, so it was built together with
   sealed sender rather than alone. Caught when writing the spec, before any
   code.
+- **T-12 and T-21, v0.9 → v0.10.** T-12 said decrypted media is rendered
+  from a blob URL, as if a blob URL were inert. The type of that URL was the
+  one the sender declared, and a `blob:` document opened in its own tab does
+  not inherit the app's CSP, so any user could send an SVG or HTML
+  attachment whose script, once opened that way, ran on the app's origin
+  with use of the storage key. A browser probe decrypted a fresh account's
+  stored keys this way. Now T-30. T-21 listed per-IP rate limiting as a
+  mitigation and nothing implemented it; registration and authentication had
+  no limit at all. Now T-31. Both found by working through a generic web-app
+  audit checklist ("uploads not checked by real file type", "no rate limit
+  on login") against this project, and fixed the same day. The pattern is
+  the one O-1 showed: a mitigation written down is not a mitigation until
+  something tests it.

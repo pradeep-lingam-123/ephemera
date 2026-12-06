@@ -45,13 +45,22 @@ pub async fn relay_with(
     config.max_blob = 4 * 1024 * 1024;
     config.turn_secret = Some("test-turn-secret".into());
     config.turn_urls = vec!["turn:turn.example.test:3478?transport=udp".into()];
+    // Every test client is 127.0.0.1. Tests of the per-address limits set
+    // their own values.
+    config.register_per_hour = 10_000;
+    config.auth_per_minute = 10_000;
     tweak(&mut config);
     let relay_key = ephemera_server::certificates::load_or_create(&db)
         .await
         .expect("relay key");
     let state = AppState::new(db.clone(), blobs, config, relay_key);
     tokio::spawn(async move {
-        axum::serve(listener, app(state)).await.expect("serve");
+        axum::serve(
+            listener,
+            app(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .expect("serve");
     });
     Relay {
         base: format!("http://{addr}"),
@@ -96,18 +105,25 @@ impl User {
     }
 
     pub async fn register(&self) -> reqwest::Response {
+        self.register_via(None).await
+    }
+
+    /// Register, claiming `forwarded_for` in `X-Forwarded-For`.
+    pub async fn register_via(&self, forwarded_for: Option<&str>) -> reqwest::Response {
         let public = self.id.public();
-        self.http
-            .post(self.url("/v1/accounts"))
-            .json(&json!({
-                "username": self.name,
-                "ik_sig": STANDARD.encode(public.sign.as_bytes()),
-                "ik_dh": STANDARD.encode(public.dh.as_bytes()),
-                "ik_dh_sig": STANDARD.encode(self.id.bind_dh().to_bytes()),
-            }))
-            .send()
-            .await
-            .expect("send")
+        let mut req = self.http.post(self.url("/v1/accounts"));
+        if let Some(ip) = forwarded_for {
+            req = req.header("x-forwarded-for", ip);
+        }
+        req.json(&json!({
+            "username": self.name,
+            "ik_sig": STANDARD.encode(public.sign.as_bytes()),
+            "ik_dh": STANDARD.encode(public.dh.as_bytes()),
+            "ik_dh_sig": STANDARD.encode(self.id.bind_dh().to_bytes()),
+        }))
+        .send()
+        .await
+        .expect("send")
     }
 
     /// Challenge, sign under `ephemera_auth_v1`, verify, keep the token.
