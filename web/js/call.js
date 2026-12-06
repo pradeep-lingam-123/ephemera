@@ -301,14 +301,14 @@ export class Calls {
     $('call-overlay').hidden = false;
     $('call-status').textContent = text;
     $('btn-accept').hidden = !incoming;
-    $('btn-hangup').textContent = incoming ? 'Decline' : 'Hang up';
+    $('hangup-label').textContent = incoming ? 'Decline' : 'Hang up';
     $('call-e2ee').textContent = '';
   }
 
   async #describeProtection() {
-    $('btn-hangup').textContent = 'Hang up';
+    $('hangup-label').textContent = 'Hang up';
     const status = JSON.parse(this.app.client.peerStatus(this.call.peer));
-    $('call-e2ee').textContent = 'Media is end-to-end encrypted (SFrame) and relayed through TURN, so neither of you sees the other\'s IP address.'
+    $('call-e2ee').textContent = 'Audio and video are encrypted end to end (SFrame) and go through a relay, so neither of you sees the other\'s IP address.'
       + (status.verified ? '' : ' Compare safety numbers to rule out an impostor.');
   }
 

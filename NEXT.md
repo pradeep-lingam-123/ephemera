@@ -68,7 +68,10 @@ REVIEW.md can run the full suite.
 15. ~~Audit against a 14-point web-app checklist: an attachment's declared
     type could run script on the app's origin (T-30); no limits on
     registration, authentication, upload bytes, TURN credentials or signed
-    prekeys (T-31)~~
+    prekeys (T-31)~~ `e977125`
+16. ~~Landing page and a restyled, dark client: Geist, Phosphor icons, scroll
+    reveals, tagline and how-it-works animation, a privacy page, a branded
+    404, a working phone layout~~
 
 ## After that
 
@@ -124,3 +127,6 @@ REVIEW.md can run the full suite.
   in Chromium. Never give a blob a type the sender chose.
 - The app's CSP blocks `fetch()` of `blob:` URLs (`connect-src 'self'`), so a
   test cannot read a blob's type that way; open it in a tab instead.
+- The landing page and the app share `index.html`; edit the templates in
+  `web/design/`, then render. A full-page screenshot scrolls back to the top,
+  so the tagline shows unlit there: test it mid-scroll.

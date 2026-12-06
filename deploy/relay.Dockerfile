@@ -21,7 +21,9 @@ RUN apt-get update \
  && chown -R ephemera /var/lib/ephemera
 COPY --from=build /src/target/release/ephemera-server /usr/local/bin/ephemera-server
 # Only what the browser needs: no tests, no build scripts.
-COPY --from=build /src/web/index.html /src/web/style.css /srv/web/
+COPY --from=build /src/web/index.html /src/web/privacy.html /src/web/404.html /src/web/style.css /src/web/favicon.svg /srv/web/
+COPY --from=build /src/web/fonts /srv/web/fonts
+COPY --from=build /src/web/img /srv/web/img
 COPY --from=build /src/web/js /srv/web/js
 COPY --from=build /src/web/pkg /srv/web/pkg
 USER ephemera

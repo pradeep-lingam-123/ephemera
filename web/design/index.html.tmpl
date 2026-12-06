@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>ephemera: private messages and calls without your phone number</title>
+  <meta name="description" content="Encrypted messages, voice notes and calls between two people. No phone number or email, and a server that keeps no record of who sent what.">
+  <meta name="theme-color" content="#000000">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ephemera: private messages and calls without your phone number">
+  <meta property="og:description" content="Encrypted on your device. Opened only on theirs. The server in between just carries the envelope.">
+  <meta property="og:image" content="/img/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/Geist-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/Geist-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/landing.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div id="loading" class="loading" aria-busy="true" aria-label="Loading">
+    <div class="skel nav-pill"></div>
+    <div class="skel h1"></div>
+    <div class="skel h1b"></div>
+    <div class="skel line"></div>
+    <div class="skel form"></div>
+  </div>
+
+  <!-- ============================================================ LANDING -->
+  <div id="onboarding" hidden>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+
+    <header class="nav" aria-label="Site">
+      <a class="wordmark" href="/" aria-current="page">{{icon:lock-key}}ephemera</a>
+      <ul class="nav-links">
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#faq">Questions</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+      </ul>
+      <button class="nav-toggle ghost" type="button" aria-expanded="false" aria-controls="nav-panel" aria-label="Open menu"><span></span><span></span></button>
+    </header>
+    <nav class="nav-panel" id="nav-panel" aria-label="Menu">
+      <ul>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#benefits">What you get</a></li>
+        <li><a href="#faq">Questions</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+      </ul>
+    </nav>
+
+    <main id="main-content" tabindex="-1">
+      <!-- Hero -->
+      <section class="hero container" aria-labelledby="hero-title">
+        <h1 id="hero-title" class="heading-1">Private messages<br>and calls.<br>No phone number.</h1>
+        <p class="lede body-7">ephemera encrypts every message, voice note and call on your device before it leaves. The server that carries them can't read them, and keeps no record of who sent them.</p>
+
+        <form id="signup" class="signup" novalidate>
+          <label for="username" class="sr-only">Choose a username</label>
+          <div class="signup-row">
+            <input id="username" name="username" autocomplete="off" spellcheck="false" autocapitalize="off"
+                   placeholder="Choose a username" minlength="3" maxlength="32" pattern="[a-z0-9_.\-]{3,32}" required
+                   aria-describedby="signup-hint signup-error">
+            <button type="submit" id="btn-signup" class="button-md">Create your account</button>
+          </div>
+          <p class="hint" id="signup-hint">3 to 32 lowercase letters, digits, dots, underscores or dashes. No password and no recovery: the account lives in this browser.</p>
+          <p class="error" id="signup-error" role="alert"></p>
+        </form>
+
+        <p class="proof-line caption-1">{{icon:shield-check:sm}}Built on the design behind Signal: PQXDH and the Double Ratchet</p>
+
+        <div class="hero-visual" aria-label="An example conversation, and what the server sees of it">
+          <div class="panel">
+            <div class="panel-head">
+              <div class="who"><span class="avatar" aria-hidden="true">T</span><span class="title-3">tom</span></div>
+              <span class="pill ok">{{icon:shield-check:sm}}verified</span>
+            </div>
+            <ul class="bubbles">
+              <li class="bubble in">Are we still on for Saturday?</li>
+              <li class="bubble out">Yes. I'll bring the tent and the maps.</li>
+              <li class="bubble in once">{{icon:eye-slash:sm}}View once: photo</li>
+              <li class="bubble out">Got it. Gone from both phones now.</li>
+              <li class="bubble-meta">delivered 14:02</li>
+            </ul>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div class="who">{{icon:hard-drives}}<span class="title-3">What the server sees</span></div>
+            </div>
+            <dl class="server-rows">
+              <div><dt>To</dt><dd>tom</dd></div>
+              <div><dt>From</dt><dd>Not stored</dd></div>
+              <div><dt>Size</dt><dd>364 bytes, the same as any short message</dd></div>
+              <div><dt>Sent</dt><dd>14:02</dd></div>
+            </dl>
+            <p class="cipher" aria-label="Encrypted bytes">9f3c 71aa 0e5d c2b8 4417 be09 d3f1 6a2e 8c75 01dd 5b9a e7c4 2f60 a913 7e48 c0b5 …</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Problem to solution -->
+      <section class="section container" id="why" aria-labelledby="why-title">
+        <div class="section-head reveal">
+          <p class="eyebrow">The problem</p>
+          <h2 id="why-title" class="heading-2">Encryption hides what you say. Not always who you say it to.</h2>
+        </div>
+        <div class="split">
+          <div class="card reveal">
+            <h3 class="title-1">A messenger can encrypt every word</h3>
+            <p class="body-3">and still need your phone number, and still keep a record of who talks to whom and when. That record says a lot about you, even with every message unreadable.</p>
+          </div>
+          <div class="card contrast reveal">
+            <h3 class="title-1">ephemera asks for a username, nothing else</h3>
+            <p class="body-3">Its server stores no sender for any message, and every message is padded to a fixed size, so its length gives little away. Your keys are made in your browser and stay there.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Benefits -->
+      <section class="section container" id="benefits" aria-labelledby="benefits-title">
+        <div class="section-head reveal">
+          <p class="eyebrow">What you get</p>
+          <h2 id="benefits-title" class="heading-2">Privacy that covers the details, not just the words</h2>
+        </div>
+        <div class="benefits">
+          <div class="card reveal">
+            <span class="icon-tile">{{icon:user-circle}}</span>
+            <h3 class="title-1">Sign up with a username</h3>
+            <p class="body-6">No phone number, email or password. Your keys are made in this browser and never leave it.</p>
+          </div>
+          <div class="card reveal">
+            <span class="icon-tile">{{icon:eye-slash}}</span>
+            <h3 class="title-1">A server that can't read or remember you</h3>
+            <p class="body-6">Your name travels sealed inside each message, so the server stores no sender, and padding hides how long you wrote.</p>
+          </div>
+          <div class="card reveal">
+            <span class="icon-tile">{{icon:phone}}</span>
+            <h3 class="title-1">Calls that keep your location private</h3>
+            <p class="body-6">Calls go through a relay, so the other person never sees your IP address. Audio and video are encrypted again with keys from your chat.</p>
+          </div>
+          <div class="card reveal">
+            <span class="icon-tile">{{icon:timer}}</span>
+            <h3 class="title-1">Messages that don't hang around</h3>
+            <p class="body-6">Send photos that can be viewed once, or have messages disappear 30 seconds to an hour after they're read. They go from both devices.</p>
+          </div>
+          <div class="card reveal">
+            <span class="icon-tile">{{icon:lock-key}}</span>
+            <h3 class="title-1">Safe from tomorrow's computers</h3>
+            <p class="body-6">New chats start with a key exchange designed so messages recorded today can't be opened by a future quantum computer. It pairs NIST's FIPS 203 method with X25519.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tagline reveal -->
+      <section class="tagline container" aria-label="In short">
+        <p id="tagline">Sealed on your device.<br>Opened only on theirs.<br>The server in between<br>just carries the envelope.</p>
+      </section>
+
+      <!-- How it works -->
+      <section class="section container" id="how" aria-labelledby="how-title">
+        <div class="section-head reveal">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how-title" class="heading-2">Three things happen every time you press send</h2>
+        </div>
+        <div class="how reveal">
+          <ol class="how-steps" role="tablist" aria-label="Steps">
+            <li><button type="button" role="tab" id="how-tab-1" aria-controls="how-stage" aria-selected="true" data-step="1">
+              <span class="num">1</span>
+              <span><span class="step-title">Your device makes the keys</span>
+              <span class="step-body">When you sign up, your browser creates your keys and stores them encrypted on this device. The server only gets the public halves.</span></span>
+            </button></li>
+            <li><button type="button" role="tab" id="how-tab-2" aria-controls="how-stage" aria-selected="false" tabindex="-1" data-step="2">
+              <span class="num">2</span>
+              <span><span class="step-title">Each message is sealed before it leaves</span>
+              <span class="step-body">Your device encrypts the message with your name inside, pads it to a fixed size, and hands the server an envelope addressed only to the recipient.</span></span>
+            </button></li>
+            <li><button type="button" role="tab" id="how-tab-3" aria-controls="how-stage" aria-selected="false" tabindex="-1" data-step="3">
+              <span class="num">3</span>
+              <span><span class="step-title">Only their device can open it</span>
+              <span class="step-body">The server holds the envelope until their device collects it, then deletes it. Their device opens it and checks it really came from you.</span></span>
+            </button></li>
+          </ol>
+          <div class="stage" id="how-stage" role="tabpanel" aria-labelledby="how-tab-1" data-step="1">
+            <div class="stage-track">
+              <div class="stage-line"></div>
+              <div class="node you"><div class="tile">{{icon:device-mobile}}<span class="keys">{{icon:key}}</span></div><span class="label">Your device</span></div>
+              <div class="node relay"><div class="tile">{{icon:hard-drives}}</div><span class="label">Server</span></div>
+              <div class="node them"><div class="tile">{{icon:device-mobile}}<span class="keys">{{icon:key}}</span></div><span class="label">Their device</span></div>
+              <div class="envelope" aria-hidden="true"><span class="shut">{{icon:envelope-simple}}</span><span class="open">{{icon:envelope-simple-open}}</span></div>
+            </div>
+            <div class="stage-caption" aria-live="polite">
+              <div class="c1"><p class="c-title">Stays on your device</p><p class="c-body">identity key, prekeys, message history</p></div>
+              <div class="c2"><p class="c-title">The server receives</p><p class="c-body">to: tom · from: not stored · 364 bytes</p></div>
+              <div class="c3"><p class="c-title">After delivery</p><p class="c-body">server copy deleted · tom sees your message</p></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Proof -->
+      <section class="section container" id="proof" aria-labelledby="proof-title">
+        <div class="section-head reveal">
+          <p class="eyebrow">Proof</p>
+          <h2 id="proof-title" class="heading-2">Don't take our word for it. Check.</h2>
+          <p class="body-7 muted">There are no testimonials here, because privacy claims shouldn't rest on them. Everything that keeps you safe is written down and public.</p>
+        </div>
+        <div class="proof">
+          <a class="card reveal" href="https://github.com/pradeep-lingam-123/ephemera/blob/main/docs/PROTOCOL.md" rel="noopener">
+            <span class="icon-tile">{{icon:file-text}}</span>
+            <h3 class="title-1">The protocol, in full</h3>
+            <p class="body-6">Every key, message format and rule the app follows, precise enough to build a second client from.</p>
+            <span class="go">Read the protocol{{icon:arrow-right:sm}}</span>
+          </a>
+          <a class="card reveal" href="https://github.com/pradeep-lingam-123/ephemera/blob/main/docs/THREAT-MODEL.md" rel="noopener">
+            <span class="icon-tile">{{icon:shield-warning}}</span>
+            <h3 class="title-1">What it doesn't protect</h3>
+            <p class="body-6">The threat model lists the risks still open and every mistake found so far, not just the ones that are fixed.</p>
+            <span class="go">Read the threat model{{icon:arrow-right:sm}}</span>
+          </a>
+          <a class="card reveal" href="https://github.com/pradeep-lingam-123/ephemera" rel="noopener">
+            <span class="icon-tile">{{icon:code}}</span>
+            <h3 class="title-1">The code and its tests</h3>
+            <p class="body-6">Checked against published test vectors, and by two real browsers that message and call each other through it.</p>
+            <span class="go">See the code{{icon:arrow-right:sm}}</span>
+          </a>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section class="section container" id="faq" aria-labelledby="faq-title">
+        <div class="section-head centred reveal">
+          <p class="eyebrow">Questions</p>
+          <h2 id="faq-title" class="heading-2">Before you start</h2>
+        </div>
+        <div class="faq reveal">
+          <details><summary>Do I need a phone number or an email address?{{icon:plus}}</summary>
+            <p class="answer">No. You choose a username and that's all. There is no password either: your browser proves who you are with keys it made itself.</p></details>
+          <details><summary>What can the server see?{{icon:plus}}</summary>
+            <p class="answer">Which username a message is for, roughly how big it is (every message is padded to one of a few fixed sizes) and when it arrived. It can't read messages, and it doesn't store who sent them.</p></details>
+          <details><summary>Can the people I message take screenshots?{{icon:plus}}</summary>
+            <p class="answer">Yes. View once and disappearing messages are removed from both devices, but no app can stop someone photographing their screen. Only send what you'd trust them with.</p></details>
+          <details><summary>What if I clear my browser or lose my device?{{icon:plus}}</summary>
+            <p class="answer">Your account and your messages go with it. There's no recovery, on purpose: nobody else holds a copy of your keys, not even the server.</p></details>
+          <details><summary>Can I use it on more than one device?{{icon:plus}}</summary>
+            <p class="answer">Not yet. Each account lives in one browser on one device.</p></details>
+          <details><summary>How do I know I'm talking to the right person?{{icon:plus}}</summary>
+            <p class="answer">Open the chat and compare your safety number with theirs, in person or over a channel you already trust. If all 60 digits match, nobody is in the middle, including the server. If their keys ever change, the chat stops until you check again.</p></details>
+          <details><summary>What happens to messages sent while I'm offline?{{icon:plus}}</summary>
+            <p class="answer">The server holds them, encrypted, for up to 30 days. Once your device collects a message, the server's copy is deleted.</p></details>
+          <details><summary>Has it been independently audited?{{icon:plus}}</summary>
+            <p class="answer">Not yet. The protocol, threat model and code are public, and an outside review is the next step. Until then, treat it as a well tested design rather than a reviewed one.</p></details>
+          <details><summary>Does it work for group chats?{{icon:plus}}</summary>
+            <p class="answer">No. Every chat and call is between two people.</p></details>
+        </div>
+      </section>
+
+      <!-- Final CTA with risk reversal -->
+      <section class="section container final" id="start" aria-labelledby="start-title">
+        <div class="card reveal">
+          <h2 id="start-title" class="heading-3">Start a private conversation</h2>
+          <p class="body-7 muted">Nothing to hand over. No phone number, email, password or payment details, now or later.</p>
+          <button type="button" class="primary button-md" id="btn-start">Create your account</button>
+          <div class="reassure">
+            <span class="pill">{{icon:check:sm}}Keys stay on your device</span>
+            <span class="pill">{{icon:check:sm}}No sender stored</span>
+            <span class="pill">{{icon:check:sm}}No tracking or cookies</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container">
+        <div class="rule"></div>
+        <div class="footer-top">
+          <a class="wordmark" href="/">{{icon:lock-key}}ephemera</a>
+          <nav aria-label="Footer">
+            <ul>
+              <li><a href="#how">How it works</a></li>
+              <li><a href="#faq">Questions</a></li>
+              <li><a href="privacy.html">Privacy</a></li>
+              <li><a href="https://github.com/pradeep-lingam-123/ephemera" rel="noopener">Code</a></li>
+            </ul>
+          </nav>
+        </div>
+        <p class="small-print caption-5">ephemera has not been independently audited yet. Read the threat model before you rely on it for anything that matters.</p>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ================================================================ APP -->
+  <main id="shell" class="list" hidden>
+    <a class="skip-link" href="#conversation">Skip to conversation</a>
+    <aside id="sidebar" aria-label="Chats">
+      <header>
+        <div class="me"><span class="avatar" aria-hidden="true">{{icon:user-circle:sm}}</span><span id="me"></span></div>
+        <span id="status" class="status offline" title="Relay connection">offline</span>
+      </header>
+      <form id="new-chat">
+        <label for="new-chat-name" class="sr-only">Username to chat with</label>
+        <input id="new-chat-name" placeholder="Their username" autocomplete="off" spellcheck="false" autocapitalize="off">
+        <button type="submit">Open</button>
+      </form>
+      <p class="error" id="new-chat-error" role="alert"></p>
+      <ul id="chats"></ul>
+      <p class="sidebar-note caption-5">Messages are encrypted on this device. Clearing this browser's data deletes your account.</p>
+    </aside>
+
+    <section id="conversation" tabindex="-1" aria-label="Conversation">
+      <div id="empty" class="empty-state">
+        <div class="inner">
+          <span class="icon-tile">{{icon:chat-circle-dots:lg}}</span>
+          <h2 class="heading-6">Start a private conversation</h2>
+          <p class="body-6">Type someone's username to open a chat. The first time you talk, compare safety numbers so you know nobody is in the middle.</p>
+        </div>
+      </div>
+      <div id="chat" hidden>
+        <header id="conv-header">
+          <div class="who">
+            <button id="btn-back" type="button" class="ghost icon-only" aria-label="Back to chats">{{icon:arrow-left}}</button>
+            <h2 id="peer-name"></h2>
+            <span id="peer-badge" class="badge"></span>
+          </div>
+          <div class="actions">
+            <button id="btn-safety" type="button" class="small" title="Safety number">{{icon:shield-check:sm}}<span class="label">Safety number</span></button>
+            <button id="btn-call" type="button" class="small" title="Video call">{{icon:phone:sm}}<span class="label">Call</span></button>
+          </div>
+        </header>
+        <div id="banner" role="alert" hidden></div>
+        <ol id="messages" aria-live="polite"></ol>
+        <form id="composer">
+          <div class="options caption-2">
+            <label><input type="checkbox" id="opt-oneview"> View once</label>
+            <label>Disappear after
+              <select id="opt-ttl">
+                <option value="0">off</option>
+                <option value="30000">30 seconds</option>
+                <option value="300000">5 minutes</option>
+                <option value="3600000">1 hour</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <button type="button" id="btn-attach" class="ghost icon-only" title="Attach a file" aria-label="Attach a file">{{icon:paperclip}}</button>
+            <input type="file" id="file" hidden>
+            <button type="button" id="btn-audio" class="ghost icon-only" title="Record a voice note" aria-label="Record a voice note">{{icon:microphone}}</button>
+            <button type="button" id="btn-video" class="ghost icon-only" title="Record a video note" aria-label="Record a video note">{{icon:video-camera}}</button>
+            <label for="text" class="sr-only">Message</label>
+            <input id="text" autocomplete="off" placeholder="Message">
+            <button type="submit" id="btn-send" aria-label="Send">{{icon:paper-plane-tilt}}<span class="sr-only">Send</span></button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="safety-dialog" aria-labelledby="safety-title">
+    <h3 id="safety-title">Safety number</h3>
+    <p>Compare this with <strong id="safety-peer"></strong> in person or over a channel you already trust. If every digit matches, nobody is in the middle, including the server.</p>
+    <pre id="safety-number"></pre>
+    <div class="actions">
+      <button id="btn-safety-close" type="button" class="small">Close</button>
+      <button id="btn-verify" type="button" class="small primary">They match: mark verified</button>
+    </div>
+  </dialog>
+
+  <div id="viewer" hidden>
+    <div class="viewer-body" role="dialog" aria-modal="true" aria-label="View once">
+      <p class="hint" id="viewer-note">Deleted after viewing. This app can't stop the other person from photographing their screen.</p>
+      <div id="viewer-content"></div>
+      <button id="btn-viewer-close" type="button" class="primary">Close and delete</button>
+    </div>
+  </div>
+
+  <div id="call-overlay" hidden>
+    <div class="call-body" role="dialog" aria-modal="true" aria-label="Call">
+      <p id="call-status"></p>
+      <video id="remote-video" autoplay playsinline></video>
+      <video id="local-video" autoplay playsinline muted></video>
+      <p class="hint" id="call-e2ee"></p>
+      <div class="actions">
+        <button id="btn-accept" type="button" hidden>{{icon:phone-call:sm}}Accept</button>
+        <button id="btn-hangup" type="button">{{icon:phone-disconnect:sm}}<span id="hangup-label">Hang up</span></button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

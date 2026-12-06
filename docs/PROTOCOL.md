@@ -739,7 +739,7 @@ The client persists state after every ratchet step and before the resulting enve
 - State and message history are stored in IndexedDB, each record AES-256-GCM encrypted under a WebCrypto key created with `extractable: false` (TA-2). The record name is bound in as associated data, so records cannot be swapped.
 - One-view and expiring content is never written to storage (§8.2, §8.3).
 - All protocol logic runs in Rust compiled to WebAssembly. JavaScript moves bytes and draws the UI; it never builds an envelope or derives a key.
-- Every response carries a Content Security Policy with no inline script or style: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a `Permissions-Policy` limiting camera and microphone to the page itself.
+- Every response carries a Content Security Policy with no inline script or style: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a `Permissions-Policy` limiting camera and microphone to the page itself.
 
 ### 14.3 Transport
 

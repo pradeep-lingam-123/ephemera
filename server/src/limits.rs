@@ -7,8 +7,9 @@
 //! before an account exists (registration, challenges, verification) are
 //! counted per client address: an IPv4 address or an IPv6 /64, the block one
 //! customer is usually given, so rotating through it gains nothing.
-//! Addresses are held only here, only for the length of their window, and
-//! never written anywhere (T-19).
+//! Addresses are held only here, and never written anywhere (T-19). Each
+//! entry is forgotten within a minute of its window ending, however few
+//! clients there are.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -45,23 +46,51 @@ impl Subject {
     }
 }
 
-/// Window start and amount used, per subject and action.
-type Windows = HashMap<(Subject, &'static str), (Instant, u64)>;
+/// One subject's use of one action in the current window.
+struct Window {
+    start: Instant,
+    used: u64,
+    length: Duration,
+}
+
+struct State {
+    windows: HashMap<(Subject, &'static str), Window>,
+    last_sweep: Instant,
+    sweep_every: Duration,
+}
 
 /// A fixed-window budget keyed by subject and action.
 pub struct RateLimiter {
-    windows: Mutex<Windows>,
+    state: Mutex<State>,
 }
 
 impl Default for RateLimiter {
     fn default() -> Self {
-        RateLimiter {
-            windows: Mutex::new(HashMap::new()),
-        }
+        RateLimiter::sweeping_every(Duration::from_secs(60))
     }
 }
 
 impl RateLimiter {
+    /// A limiter that drops ended windows at most once per `every`.
+    pub fn sweeping_every(every: Duration) -> Self {
+        RateLimiter {
+            state: Mutex::new(State {
+                windows: HashMap::new(),
+                last_sweep: Instant::now(),
+                sweep_every: every,
+            }),
+        }
+    }
+
+    /// How many windows are held: for tests of the forgetting.
+    pub fn held(&self) -> usize {
+        self.state
+            .lock()
+            .expect("rate limiter lock poisoned")
+            .windows
+            .len()
+    }
+
     /// Record one `action` by `account` and say whether it is allowed:
     /// at most `max` per `window`.
     pub fn allow(&self, account: Uuid, action: &'static str, max: u32, window: Duration) -> bool {
@@ -78,19 +107,29 @@ impl RateLimiter {
         max: u64,
         window: Duration,
     ) -> bool {
-        let mut map = self.windows.lock().expect("rate limiter lock poisoned");
+        let mut state = self.state.lock().expect("rate limiter lock poisoned");
         let now = Instant::now();
-        let entry = map.entry((subject, action)).or_insert((now, 0));
-        if now.duration_since(entry.0) >= window {
-            *entry = (now, 0);
+        if now.duration_since(state.last_sweep) >= state.sweep_every {
+            state
+                .windows
+                .retain(|_, w| now.duration_since(w.start) < w.length);
+            state.last_sweep = now;
         }
-        let allowed = entry.1.saturating_add(cost) <= max;
+        let entry = state.windows.entry((subject, action)).or_insert(Window {
+            start: now,
+            used: 0,
+            length: window,
+        });
+        if now.duration_since(entry.start) >= entry.length {
+            *entry = Window {
+                start: now,
+                used: 0,
+                length: window,
+            };
+        }
+        let allowed = entry.used.saturating_add(cost) <= max;
         if allowed {
-            entry.1 += cost;
-        }
-        if map.len() > 100_000 {
-            // Every window used here is at most a day.
-            map.retain(|_, (start, _)| now.duration_since(*start) < Duration::from_secs(86_400));
+            entry.used += cost;
         }
         allowed
     }
@@ -181,6 +220,18 @@ mod tests {
         );
         assert!(!rl.spend(s, "bytes", 1, 1000, day));
         assert!(!rl.spend(s, "bytes", u64::MAX, 1000, day), "no overflow");
+    }
+
+    #[test]
+    fn ended_windows_are_forgotten() {
+        let rl = RateLimiter::sweeping_every(Duration::ZERO);
+        let ip = Subject::network("198.51.100.7".parse().expect("ip"));
+        assert!(rl.spend(ip, "register", 1, 1, Duration::from_millis(30)));
+        assert_eq!(rl.held(), 1);
+        std::thread::sleep(Duration::from_millis(40));
+        let other = Subject::Account(Uuid::new_v4());
+        assert!(rl.spend(other, "x", 1, 1, Duration::from_secs(60)));
+        assert_eq!(rl.held(), 1, "the address is gone once its window ended");
     }
 
     #[test]

@@ -65,6 +65,11 @@ async fn security_headers_and_static_client(db: PgPool) {
     let dir = std::env::temp_dir().join(format!("ephemera-web-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("mkdir");
     std::fs::write(dir.join("index.html"), "<!doctype html><title>t</title>").expect("write");
+    std::fs::write(
+        dir.join("404.html"),
+        "<!doctype html><title>not here</title>",
+    )
+    .expect("write");
     let web_dir = dir.to_str().expect("utf-8").to_string();
     let r = relay_with(db, move |c| c.web_dir = Some(web_dir)).await;
 
@@ -80,6 +85,10 @@ async fn security_headers_and_static_client(db: PgPool) {
             "{path}"
         );
         assert!(csp.contains("frame-ancestors 'none'"), "{path}");
+        assert!(
+            csp.contains("font-src 'self'"),
+            "{path}: the client's own fonts only"
+        );
         assert!(
             !csp.contains("unsafe-inline"),
             "{path}: no inline script or style"
@@ -99,5 +108,10 @@ async fn security_headers_and_static_client(db: PgPool) {
     let missing = reqwest::get(format!("{}/nope.js", r.base))
         .await
         .expect("send");
-    assert_eq!(missing.status(), 404);
+    assert_eq!(missing.status(), 404, "the branded page keeps the status");
+    assert!(missing
+        .text()
+        .await
+        .expect("body")
+        .contains("<title>not here</title>"));
 }

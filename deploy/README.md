@@ -135,7 +135,7 @@ digest.
   can reach the relay without going through Caddy. The limits can be changed
   with `REGISTER_PER_HOUR` (default 10 per address), `AUTH_PER_MINUTE` (60)
   and `UPLOAD_BYTES_PER_DAY` (1 GiB per account). Addresses are held in
-  memory for the length of their window and never written down.
+  memory until a minute after their window ends, and never written down.
 - Back up the `pgdata` volume. It holds public keys, queued ciphertext and
   account names, never message content or private keys. Losing it loses
   undelivered messages and forces everyone to register again.
