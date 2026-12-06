@@ -44,6 +44,11 @@ pub const MAX_PER_REQUEST: usize = 200;
 /// Bundle fetches allowed per caller per minute (T-2).
 pub const BUNDLE_FETCHES_PER_MINUTE: u32 = 30;
 
+/// Signed prekeys stored per account. A client rotates weekly and the
+/// sweeper drops superseded keys after 7 days, so a real client holds two or
+/// three.
+pub const MAX_SIGNED_PREKEYS: i64 = 10;
+
 /// A signed prekey, base64.
 #[derive(Debug, Deserialize)]
 pub struct SignedPreKeyJson {
@@ -276,12 +281,16 @@ pub async fn publish(
     // cannot fill the database one batch at a time.
     let counts = sqlx::query(
         "SELECT (SELECT count(*) FROM one_time_prekeys WHERE account_id = $1) AS otk,
-                (SELECT count(*) FROM pq_prekeys WHERE account_id = $1 AND kind = 2) AS pq",
+                (SELECT count(*) FROM pq_prekeys WHERE account_id = $1 AND kind = 2) AS pq,
+                (SELECT count(*) FROM signed_prekeys WHERE account_id = $1) AS spk",
     )
     .bind(caller.account_id)
     .fetch_one(&mut *tx)
     .await?;
-    if counts.get::<i64, _>("otk") > MAX_STORED || counts.get::<i64, _>("pq") > MAX_STORED {
+    if counts.get::<i64, _>("otk") > MAX_STORED
+        || counts.get::<i64, _>("pq") > MAX_STORED
+        || counts.get::<i64, _>("spk") > MAX_SIGNED_PREKEYS
+    {
         return Err(ApiError::BadRequest);
     }
 

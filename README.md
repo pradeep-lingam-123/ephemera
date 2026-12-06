@@ -117,22 +117,24 @@ Requires a current stable Rust toolchain and Postgres 16 for the relay tests
 (`deploy/docker-compose.yml` starts one).
 
     DATABASE_URL=postgres://ephemera:devonly@127.0.0.1:5432/ephemera cargo test --workspace
-    node --test web/tests/sframe.test.mjs
+    node --test web/tests/sframe.test.mjs web/tests/media.test.mjs
 
-101 Rust tests pass: RFC 5869, RFC 7748, RFC 8032 and RFC 9605 vectors,
+111 Rust tests pass: RFC 5869, RFC 7748, RFC 8032 and RFC 9605 vectors,
 an ML-KEM-768 cross-check against a second implementation, wire-format round
 trips and rejections, tests for all twenty-four conformance items in
 `PROTOCOL.md` §11, and relay integration tests against a real database
 (including ten concurrent fetches of a one-view blob, exactly one of which
 succeeds, and two real clients exchanging sealed messages with no sender
-stored or delivered). Three Node tests check the browser's SFrame worker
-against the same RFC vector.
+stored or delivered, and every abuse limit in `server/tests/abuse_limits.rs`).
+Node tests check the browser's SFrame worker against the same RFC vector, and
+that no attachment type able to carry script reaches the browser.
 
 `web/tests/e2e.py` drives two browsers through a real relay and TURN server:
 first contact over PQXDH, sealed sender (no delivered frame may carry more
 than an id and a body), receipts, padding (a two-letter reply and a
 200-character paragraph must leave as identical envelopes), safety numbers,
-an encrypted attachment, view-once, disappearing messages, a reload from
+an encrypted attachment, a hostile SVG attachment that must arrive as an
+inert download, view-once, disappearing messages, a reload from
 encrypted storage, and a video call that must connect through TURN only with
 every frame passing through SFrame. See `web/tests/README.md`.
 

@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
+use crate::limits::Subject;
 use crate::storage;
 use crate::AppState;
 
@@ -55,6 +56,17 @@ pub async fn upload(
     }
     if body.is_empty() || body.len() > state.config.max_blob {
         return Err(ApiError::BadRequest);
+    }
+    // Bytes, not just requests: 60 uploads of 25 MiB a minute, kept 30 days
+    // if never fetched, would fill a disk from one account (T-31).
+    if !state.limits.spend(
+        Subject::Account(caller.account_id),
+        "upload_bytes",
+        body.len() as u64,
+        state.config.upload_bytes_per_day,
+        Duration::from_secs(86_400),
+    ) {
+        return Err(ApiError::RateLimited);
     }
     let to = headers
         .get(H_RECIPIENT)

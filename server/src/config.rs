@@ -22,6 +22,17 @@ pub struct Config {
     pub turn_urls: Vec<String>,
     /// Directory of static web-client files to serve at `/`, if any.
     pub web_dir: Option<String>,
+    /// Take the client address from the last `X-Forwarded-For` entry. Set
+    /// only when every request arrives through a proxy that overwrites the
+    /// header (Caddy does, `deploy/stack.yml` sets it); otherwise clients
+    /// could name any address they like.
+    pub trust_forwarded_for: bool,
+    /// Accounts one address may register per hour (T-31).
+    pub register_per_hour: u32,
+    /// Challenges plus verifications one address may request per minute.
+    pub auth_per_minute: u32,
+    /// Attachment bytes one account may upload per day.
+    pub upload_bytes_per_day: u64,
 }
 
 impl Config {
@@ -44,6 +55,17 @@ impl Config {
                 .map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
                 .unwrap_or_default(),
             web_dir: std::env::var("WEB_DIR").ok().filter(|s| !s.is_empty()),
+            trust_forwarded_for: std::env::var("TRUST_FORWARDED_FOR").is_ok_and(|v| v == "1"),
+            register_per_hour: env_or("REGISTER_PER_HOUR", 10),
+            auth_per_minute: env_or("AUTH_PER_MINUTE", 60),
+            upload_bytes_per_day: env_or("UPLOAD_BYTES_PER_DAY", 1024 * 1024 * 1024),
         }
     }
+}
+
+fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }

@@ -11,6 +11,7 @@ import init, {
 import { Store } from './store.js';
 import { Relay, RelayError } from './api.js';
 import { Calls } from './call.js';
+import { safeType } from './media.js';
 
 export const T = { TEXT: 1, ATTACHMENT: 2, CALL: 3, RECEIPT: 4, CONTROL: 5 };
 export const F = { ONE_VIEW: 1, EXPIRES: 2 };
@@ -175,7 +176,7 @@ async function sendText(peer, text) {
 
 async function sendAttachment(peer, bytes, mime, name) {
   const { flags, ttl } = composerFlags();
-  const preview = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const preview = objectUrl(bytes, mime);
   const msg = addMessage(peer, {
     dir: 'out', type: T.ATTACHMENT, flags, ttl_ms: ttl, status: 'sending',
     attachment: { mime, size: bytes.length, name }, objectUrl: preview,
@@ -365,7 +366,7 @@ async function viewOnce(peer, msg) {
       const att = msg.attachment;
       const ct = await app.relay.get(`/v1/blobs/${att.blob_id}`);
       plaintext = openAttachment(b64decode(att.body), ct);
-      url = URL.createObjectURL(new Blob([plaintext], { type: att.mime }));
+      url = objectUrl(plaintext, att.mime);
       content.append(mediaElement(att.mime, url, att.name));
     }
   } catch (e) {
@@ -388,7 +389,13 @@ async function viewOnce(peer, msg) {
 
 // ---------------------------------------------------------------- rendering
 
-function mediaElement(mime, url, name) {
+/** A blob: URL for decrypted bytes, typed by the allow-list, never by the sender (T-30). */
+function objectUrl(bytes, mime) {
+  return URL.createObjectURL(new Blob([bytes], { type: safeType(mime) }));
+}
+
+function mediaElement(declared, url, name) {
+  const mime = safeType(declared);
   if (mime.startsWith('image/')) {
     const img = document.createElement('img');
     img.src = url;
@@ -414,7 +421,7 @@ async function loadAttachment(msg) {
   try {
     const ct = await app.relay.get(`/v1/blobs/${msg.attachment.blob_id}`);
     const pt = openAttachment(b64decode(msg.attachment.body), ct);
-    msg.objectUrl = URL.createObjectURL(new Blob([pt], { type: msg.attachment.mime }));
+    msg.objectUrl = objectUrl(pt, msg.attachment.mime);
     pt.fill(0);
   } catch {
     msg.failed = true;

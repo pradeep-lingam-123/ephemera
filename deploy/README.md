@@ -128,6 +128,14 @@ digest.
 - `deploy/.env` and coturn's command line hold the TURN secret. Anyone with
   root on the host can read both; anyone with root on the host can also
   replace the web client, which is the larger problem (THREAT-MODEL.md R-9).
+- Abuse limits (THREAT-MODEL.md T-31) need the real client address, so the
+  relay takes it from the `X-Forwarded-For` header Caddy writes
+  (`TRUST_FORWARDED_FOR=1` in `stack.yml`). Caddy 2.11.3 was checked to
+  replace any value a client sends in that header. Never set it where clients
+  can reach the relay without going through Caddy. The limits can be changed
+  with `REGISTER_PER_HOUR` (default 10 per address), `AUTH_PER_MINUTE` (60)
+  and `UPLOAD_BYTES_PER_DAY` (1 GiB per account). Addresses are held in
+  memory for the length of their window and never written down.
 - Back up the `pgdata` volume. It holds public keys, queued ciphertext and
   account names, never message content or private keys. Losing it loses
   undelivered messages and forces everyone to register again.

@@ -14,7 +14,8 @@ Runs in CI.
 
 Alice and Bob each get their own browser context (own IndexedDB, keys and
 WebSocket) and talk only through the relay. The run covers first contact
-over PQXDH, receipts, safety numbers, an encrypted attachment, view-once,
+over PQXDH, receipts, safety numbers, an encrypted attachment, a hostile SVG
+attachment that must arrive as an inert download (T-30), view-once,
 disappearing messages, a reload from encrypted storage, and a video call that
 must connect through TURN only with every frame passing through SFrame.
 
@@ -37,9 +38,12 @@ must connect through TURN only with every frame passing through SFrame.
    ```sh
    DATABASE_URL=postgres://ephemera:devonly@127.0.0.1:5432/ephemera \
    BIND=127.0.0.1:8090 WEB_DIR=web TURN_SECRET=e2e-turn-secret \
-   TURN_URLS='turn:127.0.0.1:3478?transport=udp' \
+   TURN_URLS='turn:127.0.0.1:3478?transport=udp' REGISTER_PER_HOUR=1000 \
    cargo run -p ephemera-server
    ```
+
+   `REGISTER_PER_HOUR` because every run registers new accounts from
+   127.0.0.1, and the default allows 10 an hour per address (T-31).
 
 4. Run: `pip install playwright && playwright install chromium`, then
    `python3 web/tests/e2e.py http://127.0.0.1:8090`.

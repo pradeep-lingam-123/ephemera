@@ -64,7 +64,11 @@ REVIEW.md can run the full suite.
 12. ~~Fix: identity binding in first messages (T-27)~~ `cca31bd`
 13. ~~Sealed sender with encrypted headers (O-1): the relay stores and
     delivers no sender~~ `5c6ce62`
-14. ~~TURN over TLS on 5349 with Caddy's certificate~~
+14. ~~TURN over TLS on 5349 with Caddy's certificate~~ `0a8fe57`
+15. ~~Audit against a 14-point web-app checklist: an attachment's declared
+    type could run script on the app's origin (T-30); no limits on
+    registration, authentication, upload bytes, TURN credentials or signed
+    prekeys (T-31)~~
 
 ## After that
 
@@ -116,3 +120,7 @@ REVIEW.md can run the full suite.
 - Browsers validate TURN TLS certificates themselves; Playwright's
   `ignore_https_errors` does not cover them. Locally, Chromium must trust
   Caddy's CA in `~/.pki/nssdb`.
+- A `blob:` document opened in its own tab does not inherit the page's CSP
+  in Chromium. Never give a blob a type the sender chose.
+- The app's CSP blocks `fetch()` of `blob:` URLs (`connect-src 'self'`), so a
+  test cannot read a blob's type that way; open it in a tab instead.

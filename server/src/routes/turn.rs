@@ -11,6 +11,8 @@
 //! SFrame-encrypted under keys from the ratchet (T-15), so the TURN operator
 //! cannot read media either.
 
+use std::time::Duration;
+
 use axum::extract::State;
 use axum::Json;
 use base64::engine::general_purpose::STANDARD;
@@ -26,6 +28,11 @@ use crate::AppState;
 /// Credential lifetime. Long enough to set up a call, short enough that a
 /// leaked credential is useless soon after.
 pub const TURN_TTL_SECS: i64 = 10 * 60;
+
+/// Credentials one account may fetch per hour. Each allows `user-quota`
+/// (4) allocations for its 10 minutes, and coturn's `total-quota` is shared
+/// by everyone, so without this one account could take every allocation.
+pub const CREDENTIALS_PER_HOUR: u32 = 30;
 
 /// Credentials for one call.
 #[derive(Debug, Serialize)]
@@ -43,8 +50,16 @@ pub struct TurnCredentials {
 /// Issue short-lived TURN credentials to an authenticated caller.
 pub async fn credentials(
     State(state): State<AppState>,
-    _caller: Caller,
+    caller: Caller,
 ) -> ApiResult<Json<TurnCredentials>> {
+    if !state.limits.allow(
+        caller.account_id,
+        "turn",
+        CREDENTIALS_PER_HOUR,
+        Duration::from_secs(3600),
+    ) {
+        return Err(ApiError::RateLimited);
+    }
     let secret = state
         .config
         .turn_secret

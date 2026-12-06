@@ -1,8 +1,8 @@
 # Protocol specification
 
 **Project:** `ephemera`
-**Version:** 0.10
-**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3). v0.7 pads every message and attachment (§7.3, closing O-4). v0.8 binds the initiator's agreement key to its identity in every first message (§4.2, §6.2; THREAT-MODEL.md T-27). v0.9 encrypts ratchet headers (§5.8) and seals the sender (§15): the relay no longer learns or stores who sent anything. v0.10 adds TURN over TLS (§13.5).
+**Version:** 0.11
+**Status:** Normative for `ephemera-core`, `ephemera-wire`, the relay and the web client. v0.4 made session establishment hybrid post-quantum (PQXDH, §4); see `CRYPTO-INVENTORY.md` ADR-001. v0.5 specifies calls (§13) and client state at rest (§14), and closes O-3. v0.6 specifies the transport in front of the relay (§14.3). v0.7 pads every message and attachment (§7.3, closing O-4). v0.8 binds the initiator's agreement key to its identity in every first message (§4.2, §6.2; THREAT-MODEL.md T-27). v0.9 encrypts ratchet headers (§5.8) and seals the sender (§15): the relay no longer learns or stores who sent anything. v0.10 adds TURN over TLS (§13.5). v0.11 stops receivers trusting an attachment's declared type (§7.1) and sets the relay's abuse limits (§10).
 **Companion document:** `THREAT-MODEL.md` — goal and threat IDs referenced here (`G-*`, `T-*`) are defined there.
 
 Requirement keywords (MUST, SHOULD, MAY) follow RFC 2119.
@@ -412,6 +412,8 @@ Encryption is XChaCha20-Poly1305 with `cek` over the plaintext followed by zero 
 
 `cek` exists only inside this descriptor, which is itself inside the ratcheted envelope. It is never transmitted separately and never reaches the server.
 
+`mime` is the sender's claim and nothing more. A receiver MUST NOT hand it to a platform that might interpret the content: a web client MUST type the decrypted `Blob` from an allow-list of inert raster image, audio and video types, and MUST use `application/octet-stream` for anything else, including `image/svg+xml` and every text and XML type (THREAT-MODEL.md T-30).
+
 ### 7.2 Receipt (0x04)
 
 ```
@@ -531,7 +533,7 @@ The relay stores and forwards. It performs no cryptographic operation on user co
 | `GET` | `/v1/certificate` | A sender certificate for the caller (§15.3) |
 | `GET` | `/*` | The web client, when the relay is started with `WEB_DIR` (§14.2) |
 
-Every route except registration, the two authentication routes and the health checks requires a session token. Bundle fetches are rate-limited per caller (T-2). The relay verifies every prekey signature on upload against the caller's `IK_sig` and stores nothing from a request that contains a bad one; like the registration check, this keeps unusable rows out of the database and is not a guarantee clients may rely on (T-1).
+Every route except registration, the two authentication routes and the health checks requires a session token. Bundle fetches are rate-limited per caller (T-2). Registration and the authentication routes are limited per client network, uploads by bytes per account per day, TURN credentials per account per hour, and stored signed prekeys per account (THREAT-MODEL.md T-31); a limited request is answered 429 and has no effect. A challenge is refused (400) for a name that could never be registered (§3.1), which reveals nothing about which names exist. The relay verifies every prekey signature on upload against the caller's `IK_sig` and stores nothing from a request that contains a bad one; like the registration check, this keeps unusable rows out of the database and is not a guarantee clients may rely on (T-1).
 
 ### 10.1 Authentication
 

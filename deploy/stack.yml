@@ -38,6 +38,11 @@ services:
       TURN_SECRET: ${TURN_SECRET:?set TURN_SECRET in deploy/.env}
       # UDP first; TCP and TLS for networks that block UDP or allow only TLS.
       TURN_URLS: turn:${EPHEMERA_DOMAIN}:3478?transport=udp,turn:${EPHEMERA_DOMAIN}:3478?transport=tcp,turns:${EPHEMERA_DOMAIN}:5349?transport=tcp
+      # Per-address limits (T-31) need the real client address. Caddy is the
+      # only way in and overwrites any X-Forwarded-For a client sends, so its
+      # entry is trustworthy here. Never set this where clients reach the
+      # relay directly.
+      TRUST_FORWARDED_FOR: "1"
       RUST_LOG: info
     volumes:
       - blobs:/var/lib/ephemera
