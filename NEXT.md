@@ -71,7 +71,9 @@ REVIEW.md can run the full suite.
     prekeys (T-31)~~ `e977125`
 16. ~~Landing page and a restyled, dark client: Geist, Phosphor icons, scroll
     reveals, tagline and how-it-works animation, a privacy page, a branded
-    404, a working phone layout~~
+    404, a working phone layout~~ `11d5220`
+17. ~~Hosting from a laptop through Tailscale Funnel (`deploy/laptop.sh`),
+    rehearsed end to end with a stand-in for Funnel~~
 
 ## After that
 
@@ -130,3 +132,5 @@ REVIEW.md can run the full suite.
 - The landing page and the app share `index.html`; edit the templates in
   `web/design/`, then render. A full-page screenshot scrolls back to the top,
   so the tagline shows unlit there: test it mid-scroll.
+- Funnel only offers ports 443, 8443 and 10000, and its HTTPS proxy only
+  targets 127.0.0.1. TURN goes over `--tls-terminated-tcp=8443`.

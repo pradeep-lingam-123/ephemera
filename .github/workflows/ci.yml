@@ -104,6 +104,21 @@ jobs:
             | grep "Protocol version: TLSv1.3"
           docker top coturn -eo pid,user,comm | tee /dev/stderr | grep turnserver | grep -q nobody
           docker stop -t 10 coturn
+      - name: Laptop stack resolves, and its coturn listens on loopback only
+        env:
+          EPHEMERA_DOMAIN: box.example.ts.net
+          TURN_SECRET: ci-only
+          POSTGRES_PASSWORD: ci-only
+        run: |
+          sh -n deploy/laptop.sh
+          docker compose -f deploy/laptop.yml config -q
+          docker compose -f deploy/laptop.yml up -d coturn
+          sleep 3
+          docker compose -f deploy/laptop.yml logs coturn | tail -5
+          ss -ltnH | awk '{print $4}' | grep -E ':(3478|5349)$' | sort -u | tee /tmp/listeners
+          grep -qx '127.0.0.1:3478' /tmp/listeners
+          ! grep -vqx '127.0.0.1:3478' /tmp/listeners
+          docker compose -f deploy/laptop.yml down
       - name: Relay image builds
         run: docker build -f deploy/relay.Dockerfile -t ephemera-relay:ci .
 

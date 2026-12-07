@@ -1,0 +1,79 @@
+# ephemera from a laptop, for an evening, through Tailscale Funnel.
+#
+# No domain, no router changes, no open ports. Tailscale names the machine
+# under ts.net with a real certificate, and Funnel carries two things from
+# the internet to it, over TLS that ends on this machine (Tailscale's relays
+# cannot read it):
+#
+#   https://<name>.ts.net      -> relay on 127.0.0.1:8080 (web client, API)
+#   <name>.ts.net:8443, TLS    -> coturn on 127.0.0.1:3478 (TURN, for calls)
+#
+# Start and stop it with deploy/laptop.sh, which sets the variables below.
+# For hosting that stays up, use stack.yml on a server.
+
+x-required:
+  domain: &domain ${EPHEMERA_DOMAIN:?run deploy/laptop.sh, which sets it}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ephemera
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run deploy/laptop.sh, which sets it}
+      POSTGRES_DB: ephemera
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ephemera"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/relay.Dockerfile
+    environment:
+      DATABASE_URL: postgres://ephemera:${POSTGRES_PASSWORD}@postgres:5432/ephemera
+      TURN_SECRET: ${TURN_SECRET:?run deploy/laptop.sh, which sets it}
+      # Calls reach TURN only through Funnel's TLS port.
+      TURN_URLS: turns:${EPHEMERA_DOMAIN}:8443?transport=tcp
+      # Every visitor arrives through Funnel from one local address, so the
+      # per-address limits (T-31) are shared by everyone here. Raised to
+      # suit a handful of people; they still stop a script.
+      REGISTER_PER_HOUR: "30"
+      AUTH_PER_MINUTE: "240"
+      RUST_LOG: info
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - blobs:/var/lib/ephemera
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  coturn:
+    image: coturn/coturn:4.6.3
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command:
+      - -c
+      - /etc/coturn/turnserver.conf
+      - --static-auth-secret=${TURN_SECRET}
+      - --realm=${EPHEMERA_DOMAIN}
+      # Reachable only from this machine: Funnel delivers callers here.
+      - --listening-ip=127.0.0.1
+      # Funnel ends TLS, so coturn's own TLS listener stays off.
+      - --no-tls
+      # Both callers' relay addresses are on this loopback, and coturn
+      # relays between them there. turnserver.conf denies all of 127/8;
+      # this allows exactly 127.0.0.1, nothing else on the machine's
+      # networks.
+      - --relay-ip=127.0.0.1
+      - --allowed-peer-ip=127.0.0.1
+      - --allow-loopback-peers
+
+volumes:
+  pgdata:
+  blobs:

@@ -1,7 +1,8 @@
 # Deploying ephemera
 
 One host runs everything: Caddy for TLS, the relay with the web client,
-Postgres, and coturn for calls. Not audited; see the status in the top-level
+Postgres, and coturn for calls. To run it from a laptop for a while
+instead, see [Hosting from a laptop](#hosting-from-a-laptop). Not audited; see the status in the top-level
 README before pointing real people at it.
 
 ```
@@ -53,6 +54,58 @@ negotiated and fails unless it is X25519MLKEM768:
 ```sh
 python3 web/tests/e2e.py https://chat.example.org
 ```
+
+## Hosting from a laptop
+
+For an evening's chat or a demo, the laptop can be the server: no domain,
+no router changes, nothing to pay for. Tailscale Funnel gives the machine a
+name under `ts.net` with a real certificate and carries two things from the
+internet to it, over TLS that ends on the laptop, so Tailscale's relays
+cannot read it:
+
+```
+browser ──TLS──▶ Funnel :443  ──▶ relay 127.0.0.1:8080
+browser ──TLS──▶ Funnel :8443 ──▶ coturn 127.0.0.1:3478 (TURN, for calls)
+```
+
+It needs a Linux machine with Docker. On Windows, use a VirtualBox VM
+(Ubuntu Server, NAT networking, 4 CPUs and 6 GB while it builds), not WSL:
+turning WSL on can slow every other VirtualBox VM on the machine. Inside it:
+
+```sh
+curl -fsSL https://get.docker.com | sudo sh
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up                      # sign in, in a browser
+git clone https://github.com/pradeep-lingam-123/ephemera.git && cd ephemera
+sudo deploy/laptop.sh start            # first start builds: allow 15 to 30 minutes
+```
+
+The first `tailscale funnel` asks you, with a link, to allow HTTPS
+certificates and Funnel for your tailnet. Allow both, then run
+`sudo deploy/laptop.sh start` again. It ends by printing the address, such
+as `https://ephemera.tail1234.ts.net`. `sudo deploy/laptop.sh stop` takes it
+offline. Accounts and chats are kept for the next start, at the same address.
+
+How it differs from `stack.yml`:
+
+- Calls always use TURN over TLS on 8443, never UDP, so they carry a little
+  more delay, and Funnel's bandwidth limits are Tailscale's and cannot be
+  changed. Voice is the safe bet; video may struggle.
+- TLS for the web client is Tailscale's, not Caddy's.
+- Every visitor reaches the relay from one local address, so the
+  per-address limits are shared: 30 sign ups an hour for everyone.
+- coturn listens on 127.0.0.1 only and relays between the two callers on
+  the loopback, so `laptop.yml` allows the single peer address 127.0.0.1
+  out of the loopback range `turnserver.conf` denies.
+- Anyone with the address can sign up while it is up, and the name is
+  public in certificate transparency logs. The laptop must stay awake.
+
+Rehearsed here without Tailscale: the relay and coturn 4.6.3 ran with
+exactly these settings, behind a TLS-terminating TCP forwarder standing in
+for Funnel on 443 and 8443, and every end-to-end check passed, including a
+video call relayed over TLS on 8443 with every frame through SFrame. CI
+starts this file's coturn and checks it listens on 127.0.0.1:3478 only.
+Funnel itself is the untested part.
 
 ## What each piece is configured to do
 
